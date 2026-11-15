@@ -1,0 +1,17 @@
+# зависимости и сборки
+node_modules/
+release/
+dist/
+
+# пользовательские данные (токены, баллы, лог клипов) — не публикуем!
+data/*.json
+!data/config.example.json
+data/music/
+
+# мусор
+*.log
+.DS_Store
+Thumbs.db
+__pycache__/
+.vscode/
+.idea/

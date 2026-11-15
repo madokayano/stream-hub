@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<title>Stream Hub — плеер-источник</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23a970ff'/%3E%3Ctext x='16' y='22' font-family='Arial' font-size='15' font-weight='bold' fill='white' text-anchor='middle'%3ESH%3C/text%3E%3C/svg%3E" />
+<link rel="stylesheet" href="/overlay/overlay.css" />
+<style>
+  body { display: grid; place-items: center; background: #0a0b10; color: #8a90a6; font-size: 12px; }
+  #host { width: 100%; }
+  #host video, #host iframe { width: 100%; aspect-ratio: 16/9; border: 0; background: #000; border-radius: 8px; }
+  #host iframe { opacity: 0.02; pointer-events: none; }
+  #hint { padding: 4px 8px; text-align: center; }
+</style>
+</head>
+<body>
+<div>
+  <div id="host"></div>
+  <div id="hint">плеер-источник — добавьте как источник OBS с звуком, скройте из эфира</div>
+</div>
+<script src="/js/ws.js"></script>
+<script>
+/**
+ * Плеер-источник. Живёт в OBS Browser Source:
+ *  • получает от ядра текущий трек
+ *  • если есть прямой аудиопоток (yt-dlp) — играет <audio>/<video> с сервера
+ *  • иначе использует iframe-плеер (YouTube / SoundCloud)
+ *  • сообщает ядру о конце трека
+ */
+(() => {
+  const host = document.getElementById('host');
+  let current = null;
+  let element = null;
+  let failsafe = null;
+
+  function cleanup() {
+    clearTimeout(failsafe);
+    if (element) {
+      try { element.pause?.(); } catch {}
+      element.remove?.();
+      element = null;
+    }
+    host.innerHTML = '';
+  }
+
+  function ended(trackId) {
+    SH.send({ type: 'player-ended', trackId });
+  }
+
+  function play(track) {
+    cleanup();
+    current = track;
+    if (!track) return;
+
+    // прямой поток с сервера (yt-dlp резолв)
+    if (track.streamUrl || track.playUrl || (track.kind === 'file' && track.isLocal !== false)) {
+      const src = track.streamUrl ? `/api/tracks/${track.id}/stream` : (track.playUrl || track.url);
+      const audio = document.createElement('video');
+      audio.src = src;
+      audio.autoplay = true;
+      audio.controls = true;
+      audio.volume = 1;
+      audio.onended = () => ended(track.id);
+      audio.onerror = () => {
+        if (track.embedUrl) return playEmbed(track);
+      };
+      host.appendChild(audio);
+      element = audio;
+      failsafe = setTimeout(() => { if (!current) return; ended(track.id); }, ((track.duration || 900) + 20) * 1000);
+      return;
+    }
+
+    if (track.embedUrl) return playEmbed(track);
+
+    // прямая ссылка без плейлиста — пробуем как медиа
+    const media = document.createElement('video');
+    media.src = track.url;
+    media.autoplay = true;
+    media.controls = true;
+    media.onended = () => ended(track.id);
+    media.onerror = () => {
+      document.getElementById('hint').textContent = 'Не удалось воспроизвести. Установите yt-dlp для таких ссылок.';
+    };
+    host.appendChild(media);
+    element = media;
+    failsafe = setTimeout(() => ended(track.id), ((track.duration || 900) + 20) * 1000);
+  }
+
+  function playEmbed(track) {
+    cleanup();
+    const iframe = document.createElement('iframe');
+    const isYT = /youtube/.test(track.embedUrl);
+    iframe.src = isYT ? `${track.embedUrl.replace('autoplay=1', 'autoplay=1&enablejsapi=1')}&origin=${location.origin}` : track.embedUrl;
+    iframe.allow = 'autoplay; encrypted-media';
+    iframe.setAttribute('allowfullscreen', 'true');
+    host.appendChild(iframe);
+    element = iframe;
+
+    if (isYT) {
+      // слушаем события YouTube IFrame API
+      window.onmessage = (e) => {
+        try {
+          const data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
+          if (data?.event === 'onStateChange' && data.info === 0) ended(track.id);
+        } catch {}
+      };
+      const send = () => {
+        try {
+          iframe.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1 }), '*');
+          iframe.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*');
+        } catch {}
+      };
+      let tries = 0;
+      const timer = setInterval(() => {
+        if (++tries > 20) return clearInterval(timer);
+        send();
+      }, 700);
+      failsafe = setTimeout(() => ended(track.id), ((track.duration || 900) + 20) * 1000);
+    } else {
+      failsafe = setTimeout(() => ended(track.id), ((track.duration || 300) + 20) * 1000);
+    }
+  }
+
+  SH.connect((p) => {
+    if (p.type !== 'player') return;
+    const next = p.payload.current;
+    if (!next) { cleanup(); current = null; return; }
+    if (current?.id === next.id) return;
+    play(next);
+  });
+})();
+</script>
+</body>
+</html>

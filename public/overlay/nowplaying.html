@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<title>Stream Hub — сейчас играет</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23a970ff'/%3E%3Ctext x='16' y='22' font-family='Arial' font-size='15' font-weight='bold' fill='white' text-anchor='middle'%3ESH%3C/text%3E%3C/svg%3E" />
+<link rel="stylesheet" href="/overlay/overlay.css" />
+</head>
+<body>
+<div class="np hidden-np" id="np">
+  <div class="cover" id="cover"></div>
+  <div class="meta">
+    <div class="title" id="title">—</div>
+    <div class="sub" id="sub"></div>
+    <div class="bar"><div id="bar"></div></div>
+  </div>
+  <div class="eq"><i></i><i></i><i></i><i></i></div>
+</div>
+<script src="/js/ws.js"></script>
+<script>
+(() => {
+  const np = document.getElementById('np');
+  let state = null;
+  let elapsed = 0;
+
+  function render() {
+    const cur = state?.current;
+    if (!cur) { np.classList.add('hidden-np'); return; }
+    np.classList.remove('hidden-np');
+    document.getElementById('title').textContent = cur.title || '—';
+    document.getElementById('sub').textContent = `${cur.requestedBy ? 'заказал ' + cur.requestedBy : ''}${cur.artist ? ' · ' + cur.artist : ''}`;
+    const cover = document.getElementById('cover');
+    if (cur.thumb) { cover.style.backgroundImage = `url("${cur.thumb}")`; cover.innerHTML = ''; }
+    else {
+      cover.style.backgroundImage = '';
+      cover.innerHTML = cur.isClip
+        ? '<svg viewBox="0 0 24 24" fill="none" stroke="#9d8cc9" stroke-width="1.4" width="26" height="26"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 9.5v5l4.5-2.5Z"/></svg>'
+        : '<svg viewBox="0 0 24 24" fill="none" stroke="#9d8cc9" stroke-width="1.4" width="26" height="26"><circle cx="7" cy="18" r="3"/><circle cx="18" cy="15" r="3"/><path d="M10 18V6l11-2v11"/></svg>';
+    }
+    const pct = cur.duration ? Math.min(100, (elapsed / cur.duration) * 100) : 0;
+    document.getElementById('bar').style.width = `${pct}%`;
+  }
+
+  SH.connect((p) => {
+    if (p.type !== 'player') return;
+    state = p.payload;
+    elapsed = Number(state.elapsed) || 0;
+    render();
+  });
+
+  setInterval(() => {
+    if (!state?.current) return;
+    if (!state.paused) elapsed += 1;
+    render();
+  }, 1000);
+})();
+</script>
+</body>
+</html>
