@@ -1,0 +1,191 @@
+'use strict';
+/**
+ * Адаптер Twitch: чат, баллы канала, создание клипов, Helix API.
+ * Работает и без OAuth (анонимный чат-ридер), но клипы/награды требуют токен.
+ */
+const tmi = require('tmi.js');
+
+class TwitchAdapter {
+  constructor(bus, state, logger) {
+    this.name = 'twitch';
+    this.bus = bus;
+    this.state = state;
+    this.logger = logger;
+    this.client = null;
+    this.connected = false;
+    this.helixUser = null;
+  }
+
+  cfg() {
+    return this.state.config.twitch || {};
+  }
+
+  normalizeOauth(raw) {
+    const value = String(raw || '').trim();
+    if (!value) return '';
+    return value.startsWith('oauth:') ? value : `oauth:${value}`;
+  }
+
+  identity() {
+    const { username } = this.cfg();
+    const oauth = this.normalizeOauth(this.cfg().oauth || this.state.twitchAuth.accessToken);
+    if (username && oauth) return { username, password: oauth };
+    return null;
+  }
+
+  start() {
+    const channel = String(this.cfg().channel || '').trim().toLowerCase();
+    if (!this.cfg().enabled || !channel) {
+      this.status('idle', channel ? 'Twitch выключен в настройках' : 'Не указан канал Twitch');
+      return;
+    }
+    this.stop();
+
+    const opts = {
+      connection: { reconnect: true, secure: true },
+      channels: [channel],
+    };
+    const id = this.identity();
+    if (id) Object.assign(opts, { identity: id });
+
+    this.client = new tmi.Client(opts);
+
+    this.client.on('connected', () => {
+      this.connected = true;
+      this.status('connected', `Подключён к #${channel}${id ? '' : ' (анонимно)'}`);
+    });
+    this.client.on('disconnected', (reason) => {
+      this.connected = false;
+      this.status('disconnected', `Отключён: ${reason || 'нет связи'}`);
+    });
+    this.client.on('message', (_chan, tags, message, self) => {
+      if (self) return;
+      this.bus.emitEvent('chat', {
+        platform: 'twitch',
+        id: tags.id,
+        user: tags['display-name'] || tags.username,
+        userColor: tags.color || null,
+        text: message,
+        badges: Object.keys(tags.badges || {}),
+        isMod: tags.mod || Boolean(tags.badges?.broadcaster) || Boolean(tags.badges?.moderator),
+        isOwner: Boolean(tags.badges?.broadcaster),
+        ts: Number(tags['tmi-sent-ts']) || Date.now(),
+      });
+    });
+    this.client.on('cheer', (_chan, tags, message) => {
+      const amount = Number(tags.bits) || 0;
+      if (!amount) return;
+      this.bus.emitEvent('donation', {
+        platform: 'twitch',
+        source: 'bits',
+        user: tags['display-name'] || tags.username,
+        amount,
+        currency: 'bits',
+        message: message || '',
+      });
+    });
+    this.client.on('subscription', (_chan, user, method) => {
+      this.bus.emitEvent('event', { platform: 'twitch', kind: 'sub', user, method });
+    });
+
+    this.client.connect().catch((err) => {
+      this.logger.error(`[twitch] ${err.message}`);
+      this.status('error', err.message);
+    });
+  }
+
+  stop() {
+    if (this.client) {
+      try { this.client.disconnect(); } catch { /* ignore */ }
+      this.client = null;
+      this.connected = false;
+    }
+  }
+
+  status(state, message) {
+    this.bus.emitEvent('adapter', { platform: 'twitch', state, message });
+    this.logger.info(`[twitch] ${state}: ${message}`);
+  }
+
+  sendMessage(text) {
+    if (!this.client || !this.connected) return false;
+    try { this.client.say(this.cfg().channel.toLowerCase(), text); return true; } catch { return false; }
+  }
+
+  // ── Helix: клипы и профиль канала ─────────────────────────────────────────
+  get accessToken() {
+    return this.state.twitchAuth.accessToken || '';
+  }
+
+  get clientId() {
+    return this.state.twitchAuth.clientId || this.cfg().clientId || '';
+  }
+
+  get userId() {
+    return this.state.twitchAuth.userId || '';
+  }
+
+  async helix(pathname, { method = 'GET', body, query } = {}) {
+    if (!this.accessToken || !this.clientId) throw new Error('Нет OAuth-токена Twitch (нужен вход через Twitch)');
+    const url = new URL(`https://api.twitch.tv/helix/${pathname}`);
+    for (const [k, v] of Object.entries(query || {})) if (v !== undefined) url.searchParams.set(k, v);
+    const res = await fetch(url, {
+      method,
+      headers: {
+        'Client-Id': this.clientId,
+        Authorization: `Bearer ${this.accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(json.message || `Helix ${res.status}`);
+    return json;
+  }
+
+  async resolveBroadcaster() {
+    if (this.helixUser) return this.helixUser;
+    const channel = this.cfg().channel.toLowerCase();
+    const viaLogin = await this.helix('users', { query: { login: channel } }).catch(() => null);
+    if (viaLogin?.data?.[0]) return (this.helixUser = viaLogin.data[0]);
+    if (this.userId) {
+      const viaId = await this.helix('users', { query: { id: this.userId } });
+      if (viaId?.data?.[0]) return (this.helixUser = viaId.data[0]);
+    }
+    throw new Error('Не удалось определить канал для клипа');
+  }
+
+  async createClip({ withDelay = false } = {}) {
+    const user = await this.resolveBroadcaster();
+    const json = await this.helix('clips', {
+      method: 'POST',
+      query: { broadcaster_id: user.id, has_delay: withDelay ? 'true' : 'false' },
+    });
+    const clip = json?.data?.[0];
+    if (!clip) throw new Error('Twitch не вернул клип (проверьте, что стрим идёт и есть права)');
+    return {
+      id: clip.id,
+      url: clip.edit_url ? clip.edit_url.replace('/edit', '') : `https://clips.twitch.tv/${clip.id}`,
+      editUrl: clip.edit_url,
+      platform: 'twitch',
+      title: clip.id,
+    };
+  }
+
+  async getClip(id) {
+    const json = await this.helix('clips', { query: { id } });
+    const clip = json?.data?.[0];
+    if (!clip) throw new Error('Клип не найден');
+    return {
+      id: clip.id,
+      url: clip.url,
+      thumbnail: clip.thumbnail_url,
+      duration: clip.duration,
+      title: clip.title,
+      author: clip.creator_name,
+      platform: 'twitch',
+    };
+  }
+}
+
+module.exports = { TwitchAdapter };
