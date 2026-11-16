@@ -27,46 +27,24 @@ class TwitchAdapter {
   }
 
   identity() {
-    const { username } = this.cfg();
+    const { username, channel } = this.cfg();
     const oauth = this.normalizeOauth(this.chatToken);
-    if (username && oauth) return { username, password: oauth };
+    const login = String(username || channel || '').trim().toLowerCase();
+    if (login && oauth) return { username: login, password: oauth };
     return null;
   }
 
-  /** Кто мы по токену бота (для подписи в панели). */
-  async botLogin() {
-    const token = String(this.chatToken || '').replace(/^oauth:/, '');
-    if (!token) return null;
-    return this.validateToken(token);
-  }
-
-  /**
-   * Проверка токена через id.twitch.tv/oauth2/validate.
-   * Client ID не нужен — работает и без OAuth-приложения.
-   */
-  async validateToken(token) {
-    const clean = String(token || '').replace(/^oauth:/, '').trim();
-    if (!clean) return { ok: false, error: 'Пустой токен' };
-    const res = await fetch('https://id.twitch.tv/oauth2/validate', {
-      headers: { Authorization: `OAuth ${clean}` },
-    });
-    if (!res.ok) {
-      let why = 'Токен недействителен или истёк';
-      if (res.status === 401) why = 'Токен недействителен или истёк — сгенерируйте новый';
-      return { ok: false, error: why };
+  async start() {
+    // страховка: канал не указан, но токен есть → узнаём логин из токена
+    if (!this.cfg().channel && this.chatToken) {
+      try {
+        const info = await this.validateToken(this.chatToken);
+        if (info.ok) {
+          this.state.updateConfig({ twitch: { channel: info.login, username: this.cfg().username || info.login } });
+          this.logger.info(`[twitch] канал определён по токену: #${info.login}`);
+        }
+      } catch { /* оставим как есть */ }
     }
-    const json = await res.json();
-    return {
-      ok: true,
-      login: json.login,
-      userId: json.user_id,
-      clientId: json.client_id,
-      scopes: json.scopes || [],
-      expiresIn: json.expires_in,
-    };
-  }
-
-  start() {
     const channel = String(this.cfg().channel || '').trim().toLowerCase();
     if (!this.cfg().enabled || !channel) {
       this.status('idle', channel ? 'Twitch выключен в настройках' : 'Не указан канал Twitch');
@@ -145,7 +123,6 @@ class TwitchAdapter {
     try { this.client.say(this.cfg().channel.toLowerCase(), text); return true; } catch { return false; }
   }
 
-  // ── Helix: клипы и профиль канала ─────────────────────────────────────────
   /** Токен владельца канала: сначала OAuth-вход, потом поле «токен канала». */
   get accessToken() {
     return this.state.twitchAuth.accessToken || this.cfg().userOauth || this.cfg().oauth || '';
@@ -156,6 +133,31 @@ class TwitchAdapter {
     return this.cfg().oauth || this.state.twitchAuth.accessToken || this.cfg().userOauth || '';
   }
 
+  /**
+   * Проверка токена через id.twitch.tv/oauth2/validate.
+   * Client ID не нужен — работает и без OAuth-приложения.
+   */
+  async validateToken(token) {
+    const clean = String(token || '').replace(/^oauth:/, '').trim();
+    if (!clean) return { ok: false, error: 'Пустой токен' };
+    const res = await fetch('https://id.twitch.tv/oauth2/validate', {
+      headers: { Authorization: `OAuth ${clean}` },
+    });
+    if (!res.ok) {
+      return { ok: false, error: 'Токен недействителен или истёк — сгенерируйте новый' };
+    }
+    const json = await res.json();
+    return {
+      ok: true,
+      login: json.login,
+      userId: json.user_id,
+      clientId: json.client_id,
+      scopes: json.scopes || [],
+      expiresIn: json.expires_in,
+    };
+  }
+
+  // ── Helix: клипы и профиль канала ─────────────────────────────────────────
   get clientId() {
     return this.state.twitchAuth.clientId || this.cfg().clientId || '';
   }

@@ -463,7 +463,11 @@
     {
       title: 'Twitch', icon: 'twitch', fields: [
         { path: 'twitch.enabled', label: 'Включить', type: 'bool' },
-        { path: 'twitch.channel', label: 'Канал', hint: 'заполняется сам после входа' },
+        { path: 'twitch.channel', label: 'Канал', hint: 'логин, без #' },
+        { path: 'twitch.username', label: 'Бот-аккаунт (логин)', hint: 'для отправки сообщений в чат' },
+        { path: 'twitch.oauth', label: 'OAuth токен', type: 'password', hint: 'oauth:xxxx — чат и команды' },
+        { path: 'twitch.clientId', label: 'Client-Id', hint: 'для клипов и OAuth-входа' },
+        { path: 'twitch.clientSecret', label: 'Client Secret', type: 'password' },
       ],
     },
     {
@@ -594,21 +598,20 @@
     renderTwitchLogin(host);
   }
 
-  /** Блок входа в Twitch: два аккаунта (канал и бот), без Client ID. */
+  /** Вход в Twitch: два аккаунта (канал и бот), без Client ID. Показывается всегда. */
   function renderTwitchLogin(host) {
-    const hasToken = Boolean(S.adapters.twitch?.hasToken);
     const channel = S.config?.twitch?.channel || '';
     const bot = S.config?.twitch?.username || '';
+    const hasChannelToken = Boolean(S.adapters.twitch?.hasToken);
 
     host.insertAdjacentHTML('beforeend', `
-      <div class="sgroup">
+      <div class="sgroup" data-group="Вход в Twitch">
         <h3><i class="sdot" data-color="twitch"></i> Вход в Twitch</h3>
-        <p class="muted small">Никаких Client-Id и секретов. Открываете ссылку, разрешаете доступ,
-          копируете токен и вставляете в поле — программу можно не настраивать вручную:
-          канал и логин подставятся сами.</p>
+        <p class="muted small">Никаких Client-Id и секретов. Нажмите «Открыть Twitch», разрешите доступ,
+          скопируйте ACCESS TOKEN и вставьте в поле — канал и логин подставятся сами.</p>
 
         <div class="tw-row">
-          <div class="tw-role">${hasToken ? '🟢' : '⚪'} <b>Канал</b>
+          <div class="tw-role">${hasChannelToken ? '🟢' : '⚪'} <b>Канал</b>
             <small class="muted">${channel ? esc(channel) : 'не подключён'}</small></div>
           <button class="btn ghost tiny" id="btnTwOpenChannel">Открыть Twitch</button>
           <input id="twTokenChannel" type="password" placeholder="вставить токен канала" autocomplete="off" />
@@ -617,20 +620,21 @@
 
         <div class="tw-row" style="margin-top:8px">
           <div class="tw-role">⚪ <b>Бот</b>
-            <small class="muted">${bot ? esc(bot) : 'можно тот же аккаунт'}</small></div>
+            <small class="muted">${bot ? esc(bot) : 'не обязателен'}</small></div>
           <button class="btn ghost tiny" id="btnTwOpenBot">Открыть Twitch</button>
-          <input id="twTokenBot" type="password" placeholder="вставить токен бота (не обязательно)" autocomplete="off" />
+          <input id="twTokenBot" type="password" placeholder="токен бота (можно тот же аккаунт)" autocomplete="off" />
           <button class="btn tiny" id="btnTwLoginBot">Войти</button>
         </div>
 
         <p class="hint" style="margin-top:8px">
-          <b>Канал</b> — ваш аккаунт, с которого стримите: читает чат, пишет от вашего имени, даёт клипы и награды.<br>
-          <b>Бот</b> — второй аккаунт для ответов в чате (если не указать, отвечать будете вы сами).
+          <b>Канал</b> — аккаунт, с которого стримите: читает чат, пишет от вашего имени.<br>
+          <b>Бот</b> — не обязателен: второй аккаунт, чтобы ответы на команды шли от него.
         </p>
         <div id="twLoginOut" class="hint"></div>
       </div>`);
 
-    const openAuth = () => window.open('https://twitchtokengenerator.com/?scope=chat%3Aread+chat%3Aedit+clips%3Aedit+channel%3Aread%3Aredemptions', '_blank', 'noreferrer');
+    const AUTH_URL = 'https://twitchtokengenerator.com/?scope=chat%3Aread+chat%3Aedit+clips%3Aedit+channel%3Aread%3Aredemptions';
+    const openAuth = () => window.open(AUTH_URL, '_blank', 'noreferrer');
     $('#btnTwOpenChannel').addEventListener('click', openAuth);
     $('#btnTwOpenBot').addEventListener('click', openAuth);
 
@@ -643,8 +647,8 @@
       try {
         const res = await SH.api('/api/twitch/login', { method: 'POST', body: { token, role } });
         const scopes = (res.scopes || []).join(', ') || '—';
-        $('#twLoginOut').innerHTML = `✅ Вошли как <b>${esc(res.login)}</b> (${role === 'bot' ? 'бот' : 'канал'}).<br>
-          Права: ${esc(scopes)}.<br>Канал: <b>${esc(res.channel || '—')}</b>`;
+        $('#twLoginOut').innerHTML = `✅ Вошли как <b>${esc(res.login)}</b> (${role === 'bot' ? 'бот' : 'канал'}).
+          Права: ${esc(scopes)}. Канал: <b>${esc(res.channel || '—')}</b>, пишет как <b>${esc(res.username || '—')}</b>`;
         SH.toast(`Twitch: вошли как ${res.login}`, 'ok');
         input.value = '';
         await loadState();
@@ -654,7 +658,6 @@
         SH.toast(err.message, 'err');
       } finally { btn.disabled = false; btn.textContent = 'Войти'; }
     };
-
     $('#btnTwLoginChannel').addEventListener('click', () => doLogin('channel'));
     $('#btnTwLoginBot').addEventListener('click', () => doLogin('bot'));
   }
