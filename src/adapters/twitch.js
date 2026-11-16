@@ -5,6 +5,22 @@
  */
 const tmi = require('tmi.js');
 
+
+/** Человеческая расшифровка ошибки подключения к чату. */
+function reasonOf(err) {
+  const raw = String(err?.message || err?.error || err || '').trim();
+  if (!raw) return 'неизвестная ошибка (проверьте токен и канал)';
+  if (/Login authentication failed|Improperly formatted auth/i.test(raw)) {
+    return 'Twitch не принял токен — он устарел или скопирован с лишним текстом. Получите новый токен и войдите снова';
+  }
+  if (/msg_channel_suspended/i.test(raw)) return 'канал заблокирован Twitch';
+  if (/msg_banned/i.test(raw)) return 'аккаунт забанен на этом канале';
+  if (/No response from Twitch|ETIMEDOUT|ENOTFOUND|ECONNREFUSED/i.test(raw)) {
+    return 'нет связи с Twitch — проверьте интернет или VPN';
+  }
+  return raw;
+}
+
 class TwitchAdapter {
   constructor(bus, state, logger) {
     this.name = 'twitch';
@@ -65,6 +81,11 @@ class TwitchAdapter {
       this.connected = true;
       this.status('connected', `Подключён к #${channel}${id ? '' : ' (анонимно)'}`);
     });
+    this.client.on('error', (err) => {
+      const why = reasonOf(err);
+      this.logger.error(`[twitch] ошибка чата: ${why}`);
+      this.status('error', `Чат: ${why}`);
+    });
     this.client.on('disconnected', (reason) => {
       this.connected = false;
       this.status('disconnected', `Отключён: ${reason || 'нет связи'}`);
@@ -100,8 +121,9 @@ class TwitchAdapter {
     });
 
     this.client.connect().catch((err) => {
-      this.logger.error(`[twitch] ${err.message}`);
-      this.status('error', err.message);
+      const why = reasonOf(err);
+      this.logger.error(`[twitch] подключение не удалось: ${why}`);
+      this.status('error', `Чат не подключён: ${why}`);
     });
   }
 
@@ -118,9 +140,24 @@ class TwitchAdapter {
     this.logger.info(`[twitch] ${state}: ${message}`);
   }
 
-  sendMessage(text) {
-    if (!this.client || !this.connected) return false;
-    try { this.client.say(this.cfg().channel.toLowerCase(), text); return true; } catch { return false; }
+  /**
+   * Отправка сообщения в чат. Возвращает {ok, error?} — чтобы панель показала причину.
+   */
+  async sendMessage(text, channelOverride) {
+    const channel = String(channelOverride || this.cfg().channel || '').trim().toLowerCase();
+    if (!channel) return { ok: false, error: 'Не указан канал Twitch в настройках' };
+    if (!this.client || !this.connected) {
+      return { ok: false, error: 'Twitch не подключён (чат offline) — нажмите «Переподключить»' };
+    }
+    if (!this.identity()) {
+      return { ok: false, error: 'Нет OAuth-токена Twitch — войдите в блоке «Вход в Twitch»' };
+    }
+    try {
+      await this.client.say(channel, text);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: reasonOf(err) };
+    }
   }
 
   /** Токен владельца канала: сначала OAuth-вход, потом поле «токен канала». */

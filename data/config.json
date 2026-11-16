@@ -1,0 +1,93 @@
+{
+  "port": 4555,
+  "twitch": {
+    "enabled": true,
+    "channel": "",
+    "username": "",
+    "oauth": "",
+    "userOauth": "",
+    "clientId": "",
+    "clientSecret": ""
+  },
+  "youtube": {
+    "enabled": true,
+    "liveId": ""
+  },
+  "kick": {
+    "enabled": false,
+    "channel": ""
+  },
+  "trovo": {
+    "enabled": false,
+    "channelId": "",
+    "pusherKey": ""
+  },
+  "vkplay": {
+    "enabled": false,
+    "channelUrl": "",
+    "wsUrl": "",
+    "note": "Официального chat-API нет — используйте вебхук/custom-адаптер"
+  },
+  "donations": {
+    "donationAlerts": {
+      "enabled": false,
+      "token": ""
+    },
+    "donatePay": {
+      "enabled": false,
+      "token": ""
+    },
+    "donateX": {
+      "enabled": false,
+      "token": "",
+      "baseUrl": "https://donatex.gg/api",
+      "hubUrl": "https://donatex.gg/api/public-donations-hub"
+    },
+    "webhookSecret": "",
+    "pollSeconds": 20
+  },
+  "points": {
+    "enabled": true,
+    "perMessage": 1,
+    "cooldownSec": 60,
+    "currencyName": "баллы",
+    "trackPrice": 100,
+    "clipPrice": 150,
+    "commandPoints": "!баллы",
+    "commandTop": "!топ",
+    "commandTrack": "!sr",
+    "commandClip": "!clip",
+    "commandSkip": "!skip",
+    "commandQueue": "!queue"
+  },
+  "tracks": {
+    "maxQueue": 30,
+    "autoPlay": true,
+    "maxDurationSec": 900,
+    "ytdlpPath": "",
+    "localFolder": "D:\\SH2.0\\data\\music",
+    "allowYoutube": true,
+    "allowSoundcloud": true,
+    "allowFiles": true,
+    "allowOther": true
+  },
+  "clips": {
+    "autoCreate": true,
+    "fromDonation": true,
+    "interrupt": true,
+    "cooldownSec": 120,
+    "logLimit": 200,
+    "embedWhitelist": true
+  },
+  "alerts": {
+    "donationMinAmount": 1,
+    "durationSec": 9,
+    "clipDurationSec": 30,
+    "sound": true
+  },
+  "overlay": {
+    "chatTheme": "dark",
+    "chatMaxMessages": 40,
+    "accent": "#a970ff"
+  }
+}

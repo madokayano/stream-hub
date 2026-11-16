@@ -260,7 +260,10 @@ function createApp({ demo = false } = {}) {
       result = { ok: false, error: 'Отправка в чат Trovo не поддерживается этим адаптером' };
     }
 
-    if (!result.ok) throw new Error(result.error || 'Не удалось отправить');
+    // страховка: адаптер мог вернуть просто true/false
+    if (result === true) result = { ok: true };
+    if (result === false) result = { ok: false, error: `${platform}: отправка отклонена (нет подключения или прав)` };
+    if (!result || !result.ok) throw new Error(result?.error || 'Не удалось отправить сообщение');
 
     // своё сообщение показать в панели и на оверлеях
     bus.emitEvent('chat', msg);
