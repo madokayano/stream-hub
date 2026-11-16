@@ -170,6 +170,54 @@ function createApp({ demo = false } = {}) {
     ok(res, { config: state.config });
   }));
 
+  /**
+   * Вход по токену без Client ID: проверяем токен у Twitch, узнаём логин
+   * и сами заполняем канал/бот-аккаунт. Клиенту ничего вводить не нужно.
+   */
+  app.post('/api/twitch/login', wrap(async (req, res) => {
+    const raw = String(req.body?.token || '').trim();
+    const role = req.body?.role === 'bot' ? 'bot' : 'channel';
+    const info = await twitch.validateToken(raw);
+    if (!info.ok) throw new Error(info.error);
+
+    const token = raw.startsWith('oauth:') ? raw : `oauth:${raw}`;
+    const patch = { twitch: {} };
+
+    if (role === 'bot') {
+      patch.twitch.oauth = token;
+      if (!state.config.twitch.username) patch.twitch.username = info.login;
+    } else {
+      patch.twitch.userOauth = token;
+      patch.twitch.channel = info.login;
+      if (!state.config.twitch.username) patch.twitch.username = info.login;
+      state.saveTwitchAuth({
+        accessToken: token.replace(/^oauth:/, ''),
+        clientId: info.clientId || '',
+        userId: info.userId || '',
+      });
+    }
+
+    state.updateConfig(patch);
+    twitch.stop(); twitch.start();
+    setTimeout(() => { try { twitch.start(); } catch {} }, 600);
+
+    ok(res, {
+      login: info.login,
+      userId: info.userId,
+      scopes: info.scopes,
+      role,
+      channel: state.config.twitch.channel,
+      username: state.config.twitch.username,
+    });
+  }));
+
+  // какие права у текущего токена (для подсказок в интерфейсе)
+  app.get('/api/twitch/whoami', wrap(async (req, res) => {
+    const info = await twitch.botLogin();
+    if (!info || info.ok === false) throw new Error(info?.error || 'Токен не задан');
+    ok(res, info);
+  }));
+
   app.post('/api/restart', wrap(async (req, res) => {
     twitch.stop(); youtube.stop(); kick.stop(); trovo.stop(); vkplay.stop(); donations.stop();
     live();
@@ -178,16 +226,45 @@ function createApp({ demo = false } = {}) {
 
   // ── чат ──────────────────────────────────────────────────────────────────
   app.post('/api/chat', wrap(async (req, res) => {
+    const text = String(req.body.text || '').trim();
+    if (!text) throw new Error('Пустое сообщение');
+    const platform = req.body.platform || 'manual';
+
     const msg = {
-      platform: req.body.platform || 'manual',
+      platform,
       user: req.body.user || 'стример',
-      text: req.body.text || '',
+      text,
       isMod: true,
       isOwner: true,
       ts: Date.now(),
     };
+
+    // как стример — только локально (панель + оверлеи, в чат платформы не уходит)
+    if (platform === 'manual') {
+      bus.emitEvent('chat', msg);
+      return ok(res, { message: msg, sent: false, note: 'Локально: в чат платформы не отправлено' });
+    }
+
+    // реальная отправка в чат платформы
+    let result = { ok: false, error: `Отправка в ${platform} не поддерживается` };
+    if (platform === 'twitch') {
+      result = await twitch.sendMessage(text, req.body.channel || state.config.twitch.channel);
+    } else if (platform === 'vkplay') {
+      vkplay.push({ user: msg.user, text, color: '#a970ff', badges: [] });
+      result = { ok: true };
+    } else if (platform === 'youtube') {
+      result = { ok: false, error: 'Отправка в чат YouTube не поддерживается (нужен OAuth-доступ к каналу)' };
+    } else if (platform === 'kick') {
+      result = { ok: false, error: 'Отправка в чат Kick не поддерживается этим адаптером' };
+    } else if (platform === 'trovo') {
+      result = { ok: false, error: 'Отправка в чат Trovo не поддерживается этим адаптером' };
+    }
+
+    if (!result.ok) throw new Error(result.error || 'Не удалось отправить');
+
+    // своё сообщение показать в панели и на оверлеях
     bus.emitEvent('chat', msg);
-    ok(res, { message: msg });
+    ok(res, { message: msg, sent: true });
   }));
 
   app.post('/api/vkplay/chat', wrap(async (req, res) => {

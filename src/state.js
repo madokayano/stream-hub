@@ -35,7 +35,8 @@ const DEFAULT_CONFIG = {
     enabled: true,
     channel: '',
     username: '',
-    oauth: '', // oauth:xxxx или просто токен
+    oauth: '',        // токен бота (может писать в чат)
+    userOauth: '',    // токен владельца канала (для клипов и наград)
     clientId: '',
     clientSecret: '',
   },

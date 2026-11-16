@@ -28,9 +28,42 @@ class TwitchAdapter {
 
   identity() {
     const { username } = this.cfg();
-    const oauth = this.normalizeOauth(this.cfg().oauth || this.state.twitchAuth.accessToken);
+    const oauth = this.normalizeOauth(this.chatToken);
     if (username && oauth) return { username, password: oauth };
     return null;
+  }
+
+  /** Кто мы по токену бота (для подписи в панели). */
+  async botLogin() {
+    const token = String(this.chatToken || '').replace(/^oauth:/, '');
+    if (!token) return null;
+    return this.validateToken(token);
+  }
+
+  /**
+   * Проверка токена через id.twitch.tv/oauth2/validate.
+   * Client ID не нужен — работает и без OAuth-приложения.
+   */
+  async validateToken(token) {
+    const clean = String(token || '').replace(/^oauth:/, '').trim();
+    if (!clean) return { ok: false, error: 'Пустой токен' };
+    const res = await fetch('https://id.twitch.tv/oauth2/validate', {
+      headers: { Authorization: `OAuth ${clean}` },
+    });
+    if (!res.ok) {
+      let why = 'Токен недействителен или истёк';
+      if (res.status === 401) why = 'Токен недействителен или истёк — сгенерируйте новый';
+      return { ok: false, error: why };
+    }
+    const json = await res.json();
+    return {
+      ok: true,
+      login: json.login,
+      userId: json.user_id,
+      clientId: json.client_id,
+      scopes: json.scopes || [],
+      expiresIn: json.expires_in,
+    };
   }
 
   start() {
@@ -113,8 +146,14 @@ class TwitchAdapter {
   }
 
   // ── Helix: клипы и профиль канала ─────────────────────────────────────────
+  /** Токен владельца канала: сначала OAuth-вход, потом поле «токен канала». */
   get accessToken() {
-    return this.state.twitchAuth.accessToken || '';
+    return this.state.twitchAuth.accessToken || this.cfg().userOauth || this.cfg().oauth || '';
+  }
+
+  /** Токен для записи в чат: сначала отдельный токен бота, потом общий. */
+  get chatToken() {
+    return this.cfg().oauth || this.state.twitchAuth.accessToken || this.cfg().userOauth || '';
   }
 
   get clientId() {
