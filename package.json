@@ -22,7 +22,7 @@
     "youtube-chat": "^2.2.0"
   },
   "devDependencies": {
-    "electron": "^31.7.7",
+    "electron": "31.7.7",
     "electron-builder": "^26.18.0"
   },
   "author": "Stream Hub",
@@ -32,15 +32,13 @@
     "productName": "Stream Hub",
     "artifactName": "StreamHub-${version}-${os}-${arch}.${ext}",
     "directories": {
-      "output": "release",
-      "buildResources": "build"
+      "output": "release"
     },
     "files": [
       "main.js",
       "standalone.js",
       "src/**/*",
       "public/**/*",
-      "build/icon.png",
       "package.json",
       "!docs/**/*",
       "!demo.html",
@@ -62,8 +60,7 @@
             "x64"
           ]
         }
-      ],
-      "icon": "build/icon.ico"
+      ]
     },
     "nsis": {
       "oneClick": false,
@@ -73,12 +70,8 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Stream Hub",
-      "installerIcon": "build/icon.ico",
-      "uninstallerIcon": "build/icon.ico",
-      "installerHeaderIcon": "build/icon.ico",
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false,
-      "include": "build/installer.nsh",
       "uninstallDisplayName": "Stream Hub ${version}",
       "artifactName": "StreamHub-Setup-${version}.${ext}",
       "language": "1059",
@@ -93,13 +86,8 @@
       "target": [
         "AppImage"
       ],
-      "icon": "build/icon-512.png",
       "category": "AudioVideo",
       "synopsis": "Мультичат, донаты, треки и клипы для стримера"
-    },
-    "mac": {
-      "category": "public.app-category.video",
-      "icon": "build/icon-512.png"
     },
     "npmRebuild": false,
     "compression": "normal",
