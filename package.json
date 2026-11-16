@@ -8,7 +8,7 @@
     "start": "electron .",
     "server": "node src/server.js",
     "demo": "node standalone.js --demo",
-    "dist": "electron-builder --win nsis portable --x64",
+    "dist": "electron-builder --win nsis portable --x64 --publish never",
     "dist:all": "electron-builder --win nsis --linux AppImage",
     "dist:dir": "electron-builder --dir",
     "icons": "python3 build/make-icon.py"
