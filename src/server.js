@@ -161,6 +161,7 @@ function createApp({ demo = false } = {}) {
       overlayTracks: `http://localhost:${state.config.port}/overlay/nowplaying.html`,
       overlayClips: `http://localhost:${state.config.port}/overlay/clips.html`,
       overlayPlayer: `http://localhost:${state.config.port}/overlay/player.html`,
+      overlayPlayerVideo: `http://localhost:${state.config.port}/overlay/player.html?video=1`,
       lan: localAddresses().map((ip) => `http://${ip}:${state.config.port}/`),
     },
   }));
@@ -340,6 +341,39 @@ function createApp({ demo = false } = {}) {
     if (!track?.streamUrl) return fail(res, new Error('Нет прямого потока'), 404);
     res.redirect(302, track.streamUrl);
   });
+
+  /**
+   * Установка yt-dlp одной кнопкой.
+   * Windows — yt-dlp.exe в папку данных, Linux/macOS — бинарник рядом.
+   * После установки путь прописывается в конфиг.
+   */
+  app.post('/api/ytdlp/install', wrap(async (req, res) => {
+    const isWin = process.platform === 'win32';
+    const { DATA_DIR } = require('./state');
+    const dir = DATA_DIR;
+    const target = path.join(dir, isWin ? 'yt-dlp.exe' : 'yt-dlp');
+    const url = isWin
+      ? 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'
+      : process.platform === 'darwin'
+        ? 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos'
+        : 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp';
+
+    logger.info(`[yt-dlp] скачиваю ${url}`);
+    const resp = await fetch(url, { redirect: 'follow' });
+    if (!resp.ok) throw new Error(`Не удалось скачать yt-dlp (HTTP ${resp.status})`);
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length < 1024 * 1024) throw new Error('Файл слишком маленький — похоже, скачалась страница вместо программы');
+
+    fs.writeFileSync(target, buf);
+    if (!isWin) { try { fs.chmodSync(target, 0o755); } catch { /* ignore */ } }
+
+    state.updateConfig({ tracks: { ytdlpPath: target } });
+    // сбрасываем кэш определения, чтобы подхватилось сразу
+    try { player.resolver.ytdlp = null; player.resolver.checked = false; } catch { /* ignore */ }
+
+    logger.info(`[yt-dlp] установлен: ${target} (${Math.round(buf.length / 1024 / 1024)} МБ)`);
+    ok(res, { path: target, size: buf.length });
+  }));
 
   app.get('/api/tracks/detect', wrap(async (req, res) => {
     const ytdlp = await player.resolver.detectYtdlp();

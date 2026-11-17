@@ -83,8 +83,33 @@ class CommandEngine {
       }
 
       if (cmd === c.commandTrack.toLowerCase()) {
-        if (!arg) return this.reply('Формат: !sr <ссылка или название>', msg.platform);
-        return await this.orderTrack({ user: msg.platform + ':' + msg.user, displayUser: msg.user, platform: msg.platform, query: arg, payPoints: true });
+        if (!arg) return this.reply(`@${msg.user}, формат: ${c.commandTrack} <ссылка>`, msg.platform);
+
+        // владелец канала и модераторы заказывают бесплатно
+        const free = Boolean(msg.isOwner || msg.isMod);
+
+        if (!free && !c.enabled) {
+          return this.reply(`@${msg.user}, баллы выключены — трек можно заказать только за донат`, msg.platform);
+        }
+
+        if (!free) {
+          const balance = this.state.getPoints(msg.platform, msg.user);
+          if (balance < c.trackPrice) {
+            return this.reply(
+              `@${msg.user}, нужно ${c.trackPrice} ${c.currencyName}, у тебя ${balance}. Пиши в чат, чтобы копить`,
+              msg.platform,
+            );
+          }
+        }
+
+        return await this.orderTrack({
+          user: msg.platform + ':' + msg.user,
+          displayUser: msg.user,
+          platform: msg.platform,
+          query: arg,
+          payPoints: !free,
+          free,
+        });
       }
 
       if (cmd === c.commandClip.toLowerCase()) {
@@ -115,7 +140,10 @@ class CommandEngine {
       query, user: displayUser, platform, via: 'points', points: payPoints ? price : 0,
     });
     const left = Math.max(0, this.state.getPoints(platform, displayUser));
-    this.reply(`@${displayUser}, «${track.title}» в очереди (позиция ${this.player.queue.length}). Осталось ${left} ${this.cfg.currencyName}`, platform);
+    const tail = free || !payPoints
+      ? '(бесплатно)'
+      : `Осталось ${left} ${this.cfg.currencyName}`;
+    this.reply(`@${displayUser}, «${track.title}» в очереди (позиция ${this.player.queue.length}). ${tail}`, platform);
     return track;
   }
 

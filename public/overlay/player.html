@@ -8,8 +8,18 @@
 <style>
   body { display: grid; place-items: center; background: #0a0b10; color: #8a90a6; font-size: 12px; }
   #host { width: 100%; }
+  body.show-video, body.show-video div { height: 100%; }
   #host video, #host iframe { width: 100%; aspect-ratio: 16/9; border: 0; background: #000; border-radius: 8px; }
+  /* по умолчанию плеер скрыт — работает только звук (для OBS-источника «без картинки») */
   #host iframe { opacity: 0.02; pointer-events: none; }
+  /* режим с картинкой: /overlay/player.html?video=1 */
+  body.show-video { background: transparent; padding: 0; }
+  body.show-video #host video,
+  body.show-video #host iframe {
+    opacity: 1; pointer-events: auto; border-radius: 0; aspect-ratio: 16/9;
+    width: 100%; height: 100%; object-fit: contain; background: #000;
+  }
+  body.show-video #hint { display: none; }
   #hint { padding: 4px 8px; text-align: center; }
 </style>
 </head>
@@ -29,9 +39,56 @@
  */
 (() => {
   const host = document.getElementById('host');
+
+  // ?video=1 — показывать картинку (для отдельного источника в OBS),
+  // без параметра — только звук (плеер-источник можно скрыть из эфира)
+  const SHOW_VIDEO = new URLSearchParams(location.search).get('video') === '1';
+  if (SHOW_VIDEO) document.body.classList.add('show-video');
   let current = null;
   let element = null;
   let failsafe = null;
+  let isYT = false;
+
+  /** Пауза/продолжить для текущего элемента (video|audio|iframe YouTube). */
+  function setPaused(flag) {
+    if (!element) return;
+    if (isYT) {
+      try {
+        element.contentWindow.postMessage(JSON.stringify({
+          event: 'command', func: flag ? 'pauseVideo' : 'playVideo', args: [],
+        }), '*');
+      } catch { /* ignore */ }
+      return;
+    }
+    try {
+      if (flag) element.pause?.();
+      else element.play?.();
+    } catch { /* ignore */ }
+  }
+
+  /** Перемотка (секунды) для video/audio. Для iframe YouTube — через API. */
+  function setSeek(seconds) {
+    if (!element) return;
+    if (isYT) {
+      try {
+        element.contentWindow.postMessage(JSON.stringify({
+          event: 'command', func: 'seekTo', args: [Number(seconds) || 0, true],
+        }), '*');
+      } catch { /* ignore */ }
+      return;
+    }
+    try { element.currentTime = Math.max(0, Number(seconds) || 0); } catch { /* ignore */ }
+  }
+
+  /** Какой URL проигрывать: клип, прямой поток или embed. */
+  function srcOf(track) {
+    if (!track) return null;
+    // клип/видео: если задан embedUrl — проигрываем его (даже если клип)
+    if (track.streamUrl) return { kind: 'media', url: track.streamUrl };
+    if (track.embedUrl) return { kind: 'embed', url: track.embedUrl };
+    if (track.url && /^https?:/.test(track.url)) return { kind: 'media', url: track.url };
+    return null;
+  }
 
   function cleanup() {
     clearTimeout(failsafe);
@@ -51,46 +108,48 @@
     cleanup();
     current = track;
     if (!track) return;
-
-    // прямой поток с сервера (yt-dlp резолв)
-    if (track.streamUrl || track.playUrl || (track.kind === 'file' && track.isLocal !== false)) {
-      const src = track.streamUrl ? `/api/tracks/${track.id}/stream` : (track.playUrl || track.url);
-      const audio = document.createElement('video');
-      audio.src = src;
-      audio.autoplay = true;
-      audio.controls = true;
-      audio.volume = 1;
-      audio.onended = () => ended(track.id);
-      audio.onerror = () => {
-        if (track.embedUrl) return playEmbed(track);
-      };
-      host.appendChild(audio);
-      element = audio;
-      failsafe = setTimeout(() => { if (!current) return; ended(track.id); }, ((track.duration || 900) + 20) * 1000);
+    isYT = false;
+    const src = srcOf(track);
+    if (!src) {
+      // нечего играть — сообщаем ядру, чтобы очередь не зависла
+      setTimeout(() => ended(track.id), 800);
       return;
     }
+    if (src.kind === 'embed') { playEmbed(track, src.url); return; }
+    // медиа: видео с картинкой, если это клип или выбран режим ?video=1
+    return playMedia(track, src.url);
+  }
 
-    if (track.embedUrl) return playEmbed(track);
-
-    // прямая ссылка без плейлиста — пробуем как медиа
-    const media = document.createElement('video');
-    media.src = track.url;
-    media.autoplay = true;
-    media.controls = true;
-    media.onended = () => ended(track.id);
-    media.onerror = () => {
-      document.getElementById('hint').textContent = 'Не удалось воспроизвести. Установите yt-dlp для таких ссылок.';
+  /** Прямое медиа: video с картинкой (клипы, файлы, ?video=1) или audio (только звук). */
+  function playMedia(track, url) {
+    cleanup();
+    const wantVideo = SHOW_VIDEO || Boolean(track.isClip) || /youtu\.be|youtube\.com\/watch|\/clip|clips\.twitch\.tv/.test(url || '');
+    const el = document.createElement(wantVideo ? 'video' : 'audio');
+    el.src = url;
+    el.autoplay = true;
+    el.controls = SHOW_VIDEO;
+    el.playsInline = true;
+    el.onended = () => ended(track.id);
+    el.onerror = () => {
+      // если это был embed-подобный адрес — попробуем iframe
+      const hint = document.getElementById('hint');
+      if (hint && SHOW_VIDEO) hint.textContent = 'Не удалось воспроизвести этот адрес. Установите yt-dlp или откройте ссылку как видео.';
+      setTimeout(() => ended(track.id), 4000);
     };
-    host.appendChild(media);
-    element = media;
+    host.appendChild(el);
+    element = el;
+    isYT = false;
+    const p2 = el.play?.();
+    if (p2 && p2.catch) p2.catch(() => { /* автозапуск может быть заблокирован */ });
     failsafe = setTimeout(() => ended(track.id), ((track.duration || 900) + 20) * 1000);
   }
 
-  function playEmbed(track) {
+  function playEmbed(track, embedUrl) {
     cleanup();
     const iframe = document.createElement('iframe');
-    const isYT = /youtube/.test(track.embedUrl);
-    iframe.src = isYT ? `${track.embedUrl.replace('autoplay=1', 'autoplay=1&enablejsapi=1')}&origin=${location.origin}` : track.embedUrl;
+    const url = embedUrl || track.embedUrl;
+    isYT = /youtube|youtu\.be/.test(url);
+    iframe.src = isYT ? `${url.replace('autoplay=1', 'autoplay=1&enablejsapi=1')}&origin=${location.origin}` : url;
     iframe.allow = 'autoplay; encrypted-media';
     iframe.setAttribute('allowfullscreen', 'true');
     host.appendChild(iframe);
@@ -123,10 +182,21 @@
 
   SH.connect((p) => {
     if (p.type !== 'player') return;
-    const next = p.payload.current;
+    const snap = p.payload || {};
+    const next = snap.current;
+
     if (!next) { cleanup(); current = null; return; }
-    if (current?.id === next.id) return;
-    play(next);
+
+    // новый трек — запускаем
+    if (current?.id !== next.id) { play(next); return; }
+
+    // тот же трек: обрабатываем паузу и перемотку
+    if (typeof snap.paused === 'boolean') setPaused(snap.paused);
+    if (Number.isFinite(snap.elapsed)) {
+      const drift = Math.abs((element?.currentTime ?? 0) - snap.elapsed);
+      // перематываем только при заметном расхождении (ручная перемотка), не на каждом тике
+      if (drift > 3) setSeek(snap.elapsed);
+    }
   });
 })();
 </script>

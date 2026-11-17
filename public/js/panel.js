@@ -730,6 +730,65 @@
     bindCopy();
   }
 
+  /** Копирование ссылки плеера-оверлея для OBS. */
+  /** yt-dlp: показываем кнопку установки и следим за состоянием. */
+  function initYtdlp() {
+    const pill = $('#ytdlpState');
+    const btn = $('#btnYtdlp');
+    if (!pill || !btn) return;
+
+    const refresh = async () => {
+      try {
+        const { ytdlp } = await SH.api('/api/tracks/detect');
+        if (ytdlp) {
+          pill.textContent = 'yt-dlp: найден';
+          pill.classList.add('ok');
+          btn.style.display = 'none';
+        } else {
+          pill.textContent = 'yt-dlp: не найден (только ссылки, без видео)';
+          btn.style.display = '';
+        }
+      } catch {
+        pill.textContent = 'yt-dlp: проверить не удалось';
+      }
+    };
+
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      btn.textContent = 'Скачиваю…';
+      try {
+        const res = await SH.api('/api/ytdlp/install', { method: 'POST' });
+        SH.toast(`yt-dlp установлен: ${res.path || 'ok'}`, 'ok');
+        await refresh();
+      } catch (err) {
+        SH.toast(`Не удалось: ${err.message}`, 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Скачать yt-dlp';
+      }
+    });
+
+    refresh();
+    setInterval(refresh, 30000);
+  }
+
+  function initPlayerCopy() {
+    const btn = $('#btnCopyPlayer');
+    if (!btn) return;
+    btn.addEventListener('click', async () => {
+      const url = S.urls?.overlayPlayer || `${location.origin}/overlay/player.html`;
+      try {
+        await navigator.clipboard.writeText(url);
+        const old = btn.textContent;
+        btn.textContent = '✓ скопировано';
+        SH.toast('Ссылка плеера скопирована — вставьте её в OBS как источник «Браузер»', 'ok');
+        setTimeout(() => (btn.textContent = old), 1600);
+      } catch {
+        SH.toast(`Ссылка: ${url} (скопируйте вручную)`, 'err');
+      }
+    });
+  }
+
   function bindCopy() {
     $$('.copy').forEach((btn) => {
       btn.onclick = async () => {
@@ -800,6 +859,8 @@
   paintIcons();
   initNav();
   initChat();
+  initPlayerCopy();
+  initYtdlp();
   initTracks();
   initDonations();
   initClips();

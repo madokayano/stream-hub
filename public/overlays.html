@@ -36,7 +36,8 @@ const OVERLAYS = [
   { key:'overlayDonate', name:'Донат-алерт', size:'800 × 400', desc:'Всплывает на донат + звук', preview:true },
   { key:'overlayClips', name:'Клип-алерт', size:'960 × 600', desc:'Проигрывает клип из доната или команды', preview:true },
   { key:'overlayTracks', name:'Сейчас играет', size:'420 × 120', desc:'Плашка текущего трека', preview:true },
-  { key:'overlayPlayer', name:'Плеер-источник', size:'320 × 180', desc:'Скрытый источник звука — добавьте с галкой «Управление аудио через OBS»', preview:false },
+  { key:'overlayPlayer', name:'Плеер — только звук', size:'320 × 180', desc:'Звук без картинки. Добавьте и скройте из эфира', preview:false },
+  { key:'overlayPlayerVideo', name:'Плеер — со видео', size:'960 × 540', desc:'Видео YouTube/SoundCloud на экране + звук', preview:true },
 ];
 
 SH.api('/api/state').then((st) => {
