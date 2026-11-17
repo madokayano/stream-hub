@@ -30,7 +30,7 @@ class KickAdapter {
 
   async start() {
     const slug = String(this.cfg().channel || '').trim().toLowerCase();
-    if (!this.cfg().enabled || !slug) {
+    if (!slug) {
       this.status('idle', slug ? 'Kick выключен' : 'Не указан канал Kick');
       return;
     }
@@ -143,7 +143,46 @@ class KickAdapter {
     this.logger.info(`[kick] ${state}: ${message}`);
   }
 
-  sendMessage() { return false; }
+  /**
+   * Отправка в чат Kick. Официального публичного chat-API у Kick нет,
+   * поэтому используем тот же web-endpoint, что и сайт, с токеном из окна входа.
+   * token = значение cookie "session_token" (его сохраняет окно «Войти»).
+   */
+  async sendMessage(text, channelOverride) {
+    const cfg = this.cfg();
+    const token = String(cfg.sessionToken || cfg.token || '').trim();
+    const slug = String(channelOverride || cfg.channel || '').trim().toLowerCase();
+    if (!token) return { ok: false, error: 'Войдите в Kick (кнопка «Войти» в Настройках)' };
+    if (!slug) return { ok: false, error: 'Не указан канал Kick в настройках' };
+
+    try {
+      const msg = String(text || '').slice(0, 500);
+      const res = await fetch(`https://kick.com/api/v2/messages/send/${encodeURIComponent(slug)}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+          Cookie: `session_token=${token}`,
+          'X-CSRF-Token': cfg.xsrf || token,
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) stream-hub',
+          Referer: `https://kick.com/${slug}`,
+        },
+        body: JSON.stringify({
+          content: msg,
+          type: 'message',
+          message_ref: String(Date.now()),
+        }),
+      });
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, error: 'Kick: сессия истекла — войдите заново кнопкой «Войти»' };
+      }
+      if (!res.ok) return { ok: false, error: `Kick ответил ${res.status} — войдите заново кнопкой «Войти»` };
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: `Kick: ${err.message}` };
+    }
+  }
 }
 
 module.exports = { KickAdapter };

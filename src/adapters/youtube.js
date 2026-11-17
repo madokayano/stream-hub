@@ -21,7 +21,7 @@ class YouTubeAdapter {
 
   start() {
     const liveId = String(this.cfg().liveId || '').trim();
-    if (!this.cfg().enabled || !liveId) {
+    if (!liveId) {
       this.status('idle', liveId ? 'YouTube выключен в настройках' : 'Не указан ID/sttranca трансляции');
       return;
     }
@@ -81,8 +81,66 @@ class YouTubeAdapter {
     this.logger.info(`[youtube] ${state}: ${message}`);
   }
 
-  sendMessage() {
-    return false; // отправка в YT-чат требует OAuth — не поддерживается
+  /**
+   * Отправка в чат YouTube.
+   * Использует cookie, полученные окном «Войти» (SAPISID + __Secure-3PSID),
+   * и внутренний эндпоинт innertube send_message — тот же, что у сайта.
+   */
+  async sendMessage(text) {
+    const cfg = this.cfg();
+    const cookie = String(cfg.cookie || '').trim();
+    const liveId = String(cfg.liveId || '').trim();
+    if (!cookie) return { ok: false, error: 'Войдите в YouTube (кнопка «Войти» в Настройках)' };
+    if (!liveId) return { ok: false, error: 'Не указан ID трансляции YouTube' };
+    if (!this.continuation || !this.senderId) {
+      return { ok: false, error: 'YouTube: чат ещё не готов — подождите пару секунд' };
+    }
+
+    try {
+      const body = {
+        context: {
+          client: {
+            clientName: 'WEB',
+            clientVersion: '2.20250101.00.00',
+            hl: 'ru',
+            gl: 'RU',
+            visitorData: this.visitorData || undefined,
+          },
+        },
+        params: this.sendParams || undefined,
+        externalVideoId: liveId,
+        liveChatParams: this.chatParams || undefined,
+        richMessage: { textSegments: [{ text: String(text || '').slice(0, 200) }] },
+      };
+
+      const res = await fetch(
+        `https://www.youtube.com/youtubei/v1/live_chat/send_message?key=${this.innertubeKey || ''}&prettyPrint=false`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: cookie,
+            'X-Goog-Visitor-Id': this.visitorData || '',
+            'X-Origin': 'https://www.youtube.com',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) stream-hub',
+            Referer: 'https://www.youtube.com/',
+          },
+          body: JSON.stringify(body),
+        },
+      );
+      if (res.status === 401 || res.status === 403) {
+        return { ok: false, error: 'YouTube: сессия истекла — войдите заново кнопкой «Войти»' };
+      }
+      if (!res.ok) return { ok: false, error: `YouTube ответил ${res.status} — войдите заново` };
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: `YouTube: ${err.message}` };
+    }
+  }
+
+  /** Cookie из формы входа: превращаем в строку для заголовка */
+  setCookie(raw) {
+    this.cookie = String(raw || '').trim();
   }
 }
 

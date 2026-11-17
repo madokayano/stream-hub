@@ -18,6 +18,8 @@ class DonationHub {
     this.lastDonatePayId = null;
     this.demoTimer = null;
     this.totals = { total: 0, bySource: {}, today: 0, dayKey: this.dayKey() };
+    this.history = [];
+    this.loadHistory();
   }
 
   dayKey() {
@@ -40,6 +42,23 @@ class DonationHub {
     if (this.demoTimer) clearInterval(this.demoTimer);
     if (this.da) { try { this.da.disconnect(); } catch { /* ignore */ } this.da = null; }
     if (this.dx) { try { this.dx.stop(); } catch { /* ignore */ } this.dx = null; }
+  }
+
+  /** История донатов: пишем в data/donations.json (последние 5000) */
+  loadHistory() {
+    try {
+      const file = require('path').join(require('./state').DATA_DIR, 'donations.json');
+      this.history = JSON.parse(require('fs').readFileSync(file, 'utf8'));
+      if (!Array.isArray(this.history)) this.history = [];
+    } catch { this.history = []; }
+    this.logger?.info?.(`[donate] история: ${this.history.length} записей`);
+  }
+
+  saveHistory() {
+    try {
+      const file = require('path').join(require('./state').DATA_DIR, 'donations.json');
+      require('fs').writeFileSync(file, JSON.stringify(this.history.slice(0, 5000)));
+    } catch { /* ignore */ }
   }
 
   /** Единая точка входа для всех источников */
@@ -67,10 +86,79 @@ class DonationHub {
     }
     this.totals.bySource[donation.source] = (this.totals.bySource[donation.source] || 0) + 1;
 
+    this.history = this.history || [];
+    this.history.unshift({
+      id: donation.id, source: donation.source, user: donation.user,
+      amount: donation.amount, currency: donation.currency,
+      message: donation.message, ts: donation.ts,
+    });
+    if (this.history.length > 5000) this.history.length = 5000;
+    this.saveHistory();
+
     this.bus.emitEvent('donation', donation);
     this.bus.emitEvent('donation-total', this.totals);
     this.logger.info(`[donate] ${donation.source}: ${donation.user} — ${donation.amount} ${donation.currency}`);
     return donation;
+  }
+
+  /** Сводка для вкладки «Статистика донатов» */
+  summary() {
+    const list = (this.history || []).filter((d) => d.currency === 'RUB' || d.currency === '₽' || !d.currency);
+    const now = Date.now();
+    const dayMs = 86400000;
+    const last7 = list.filter((d) => now - d.ts < 7 * dayMs);
+    const last30 = list.filter((d) => now - d.ts < 30 * dayMs);
+
+    const sum = (arr) => arr.reduce((a, d) => a + (Number(d.amount) || 0), 0);
+
+    // по дням (последние 14)
+    const byDay = [];
+    for (let i = 13; i >= 0; i -= 1) {
+      const from = new Date(now - i * dayMs);
+      from.setHours(0, 0, 0, 0);
+      const to = from.getTime() + dayMs;
+      const slice = list.filter((d) => d.ts >= from.getTime() && d.ts < to);
+      byDay.push({
+        date: from.toISOString().slice(0, 10),
+        amount: sum(slice),
+        count: slice.length,
+      });
+    }
+
+    // по источникам
+    const bySource = {};
+    for (const d of list) {
+      bySource[d.source || 'unknown'] = bySource[d.source || 'unknown'] || { amount: 0, count: 0 };
+      bySource[d.source || 'unknown'].amount += Number(d.amount) || 0;
+      bySource[d.source || 'unknown'].count += 1;
+    }
+
+    // топ донатеров
+    const byUser = {};
+    for (const d of list) {
+      const u = d.user || 'аноним';
+      byUser[u] = byUser[u] || { amount: 0, count: 0 };
+      byUser[u].amount += Number(d.amount) || 0;
+      byUser[u].count += 1;
+    }
+    const top = Object.entries(byUser)
+      .map(([user, v]) => ({ user, ...v }))
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 10);
+
+    return {
+      total: sum(list),
+      today: sum(list.filter((d) => now - d.ts < dayMs)),
+      week: sum(last7),
+      month: sum(last30),
+      count: list.length,
+      avg: list.length ? sum(list) / list.length : 0,
+      max: list.reduce((a, d) => Math.max(a, Number(d.amount) || 0), 0),
+      byDay,
+      bySource,
+      top,
+      recent: list.slice(0, 50),
+    };
   }
 
   // ── DonationAlerts ────────────────────────────────────────────────────────

@@ -3,7 +3,7 @@
  * Electron-обёртка: поднимает ядро внутри приложения и открывает панель.
  * Данные (конфиг, баллы, клипы) сохраняются в userData, а не в папку программы.
  */
-const { app, BrowserWindow, shell, Menu, dialog } = require('electron');
+const { app, BrowserWindow, shell, Menu, dialog, ipcMain, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -62,7 +62,11 @@ async function boot() {
     backgroundColor: '#0d0e13',
     title: 'Stream Hub',
     autoHideMenuBar: false,
-    webPreferences: { contextIsolation: true, nodeIntegration: false },
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      preload: path.join(__dirname, 'preload.js'),
+    },
   });
 
   win.loadURL(`http://localhost:${core.state.config.port}/`);
@@ -74,6 +78,148 @@ async function boot() {
     return { action: 'allow' };
   });
 }
+
+
+/**
+ * Окно входа в платформу.
+ * Пользователь вводит логин/пароль на настоящей странице сервиса — пароль
+ * никуда не сохраняется, мы видим только cookie/токен, который выдаёт сам сервис.
+ * Результат возвращается в панель через event 'login-result'.
+ */
+const LOGIN_TARGETS = {
+  twitch: {
+    url: 'https://www.twitch.tv/login',
+    done: /twitch\.tv\/(?:\?|$|directory|settings)/,
+    grab: async (ses) => {
+      const cookies = await ses.cookies.get({ domain: '.twitch.tv' });
+      const auth = cookies.find((c) => c.name === 'auth-token');
+      return auth ? { token: auth.value } : null;
+    },
+  },
+  kick: {
+    url: 'https://kick.com/',
+    done: /kick\.com\/(?:$|dashboard|\?)/,
+    grab: async (ses) => {
+      const cookies = await ses.cookies.get({ domain: '.kick.com' });
+      const st = cookies.find((c) => c.name === 'session_token');
+      return st ? { token: st.value } : null;
+    },
+  },
+  youtube: {
+    url: 'https://accounts.google.com/ServiceLogin?service=youtube',
+    done: /youtube\.com\/(?:$|feed|watch|\?)/,
+    grab: async (ses) => {
+      const cookies = await ses.cookies.get({ domain: '.youtube.com' });
+      if (!cookies.length) return null;
+      const names = ['SAPISID', '__Secure-3PSID', 'SID', '__Secure-1PSID', 'HSID', 'SSID', 'APISID', '__Secure-3PAPISID'];
+      const picked = cookies.filter((c) => names.includes(c.name));
+      if (!picked.some((c) => c.name === 'SAPISID')) return null;
+      const cookieStr = picked.map((c) => `${c.name}=${c.value}`).join('; ');
+      // SAPISIDHASH нужен YouTube для авторизованных запросов
+      const ts = Math.floor(Date.now() / 1000);
+      const sapisid = picked.find((c) => c.name === 'SAPISID')?.value || '';
+      const hash = require('crypto').createHash('sha1').update(`${ts} ${sapisid} https://www.youtube.com`).digest('hex');
+      return { cookie: cookieStr, extra: { authorization: `SAPISIDHASH ${ts}_${hash}` } };
+    },
+  },
+  donationalerts: {
+    url: 'https://www.donationalerts.com/dashboard',
+    done: /donationalerts\.com\/(?:dashboard|$)/,
+    grab: async (ses) => {
+      const cookies = await ses.cookies.get({ domain: '.donationalerts.com' });
+      const t = cookies.find((c) => /token|remember/i.test(c.name) && c.value.length > 20);
+      return t ? { token: t.value } : null;
+    },
+  },
+  donatex: {
+    url: 'https://donatex.gg/',
+    done: /donatex\.gg\/(?:dashboard|$|profile)/,
+    grab: async (ses) => {
+      const cookies = await ses.cookies.get({ domain: '.donatex.gg' });
+      const t = cookies.find((c) => /token|session|auth/i.test(c.name) && c.value.length > 20);
+      return t ? { token: t.value } : null;
+    },
+  },
+  donatepay: {
+    url: 'https://donatepay.ru/',
+    done: /donatepay\.ru\/(?:dashboard|$)/,
+    grab: async (ses) => {
+      const cookies = await ses.cookies.get({ domain: '.donatepay.ru' });
+      const t = cookies.find((c) => /token|session|auth/i.test(c.name) && c.value.length > 20);
+      return t ? { token: t.value } : null;
+    },
+  },
+};
+
+let loginWin = null;
+let loginPlatform = null;
+
+async function openLoginWindow(platform) {
+  const target = LOGIN_TARGETS[platform];
+  if (!target) throw new Error(`Вход для «${platform}» не поддерживается`);
+
+  if (loginWin && !loginWin.isDestroyed()) { loginWin.focus(); return { opened: true }; }
+
+  loginPlatform = platform;
+  // отдельная сессия, чтобы не смешивать аккаунты разных платформ
+  const part = `persist:login-${platform}`;
+  loginWin = new BrowserWindow({
+    width: 520,
+    height: 760,
+    parent: win || undefined,
+    modal: false,
+    title: `Вход — ${platform}`,
+    autoHideMenuBar: true,
+    webPreferences: {
+      partition: part,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  loginWin.loadURL(target.url);
+
+  const tryGrab = async () => {
+    if (!loginWin || loginWin.isDestroyed()) return;
+    try {
+      const ses = session.fromPartition(part);
+      const got = await target.grab(ses);
+      if (!got) return;
+      const url = loginWin.webContents.getURL();
+      // для Twitch/Kick/YouTube ждём, пока страница уйдёт со страницы логина
+      if (!target.done.test(url) && !/donationalerts|donatex|donatepay/.test(platform)) return;
+      const payload = { platform, ...got, done: true };
+      if (win && !win.isDestroyed()) win.webContents.send('login-result', payload);
+      loginWin.close();
+    } catch { /* ignore */ }
+  };
+
+  loginWin.webContents.on('did-navigate', tryGrab);
+  loginWin.webContents.on('did-navigate-in-page', tryGrab);
+  loginWin.webContents.on('did-finish-load', () => setTimeout(tryGrab, 1200));
+
+  loginWin.on('closed', () => {
+    loginWin = null;
+    if (win && !win.isDestroyed()) win.webContents.send('login-result', { platform: loginPlatform, cancelled: true });
+    loginPlatform = null;
+  });
+
+  return { opened: true };
+}
+
+ipcMain.handle('open-login', async (event, platform) => {
+  try {
+    return await openLoginWindow(String(platform || '').toLowerCase());
+  } catch (err) {
+    return { error: err.message };
+  }
+});
+
+ipcMain.handle('get-app-info', () => ({
+  version: app.getVersion(),
+  electron: true,
+  platform: process.platform,
+}));
 
 function buildMenu() {
   const openOverlay = (page) => win?.loadURL(`http://localhost:${core.state.config.port}/overlay/${page}`);

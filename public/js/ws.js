@@ -75,13 +75,30 @@
     return `${m}:${String(s).padStart(2, '0')}`;
   };
 
+  const toastSeen = new Map();
   SH.toast = function toast(text, kind = '') {
     const host = document.getElementById('toasts');
     if (!host) return;
+    // одинаковые сообщения не копим пачкой: обновляем счётчик
+    const key = `${kind}|${text}`;
+    const now = Date.now();
+    const prev = toastSeen.get(key);
+    if (prev && now - prev.at < 8000) {
+      prev.count += 1;
+      prev.el.textContent = `${text}  ×${prev.count}`;
+      clearTimeout(prev.timer);
+      prev.timer = setTimeout(() => { prev.el.remove(); toastSeen.delete(key); }, 4200);
+      prev.at = now;
+      return;
+    }
     const el = document.createElement('div');
     el.className = `toast ${kind}`;
     el.textContent = text;
     host.appendChild(el);
-    setTimeout(() => el.remove(), 4200);
+    // не больше 4 уведомлений одновременно
+    while (host.children.length > 4) host.firstElementChild.remove();
+    const rec = { el, count: 1, at: now, timer: null };
+    rec.timer = setTimeout(() => { el.remove(); toastSeen.delete(key); }, 4200);
+    toastSeen.set(key, rec);
   };
 })();

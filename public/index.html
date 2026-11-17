@@ -21,6 +21,8 @@
     <nav class="nav" id="nav">
       <button class="nav-item active" data-view="chat"><i class="ico" data-ico="chat"></i>Мультичат<em class="dot" id="navChatDot"></em></button>
       <button class="nav-item" data-view="donations"><i class="ico" data-ico="wallet"></i>Донаты<em class="badge-total" id="navDonateTotal">0 ₽</em></button>
+      <button class="nav-item" data-view="stats"><i class="ico" data-ico="chart"></i>Статистика<em class="badge-total" id="navStatsTotal">—</em></button>
+      <button class="nav-item" data-view="goal"><i class="ico" data-ico="target"></i>Полоска<em class="badge-total" id="navGoalPct">—</em></button>
       <button class="nav-item" data-view="tracks"><i class="ico" data-ico="music"></i>Треки<em class="badge-total" id="navQueueCount">0</em></button>
       <button class="nav-item" data-view="clips"><i class="ico" data-ico="film"></i>Клипы<em class="badge-total" id="navClipCount">0</em></button>
       <button class="nav-item" data-view="points"><i class="ico" data-ico="star"></i>Баллы</button>
@@ -41,13 +43,15 @@
       <header class="view-head">
         <div>
           <h1>Мультичат</h1>
-          <p class="muted">Twitch · YouTube · Kick · Trovo · VK Play — в одном потоке</p>
+          <p class="muted">Twitch · YouTube · Kick · VK Play — в одном потоке</p>
         </div>
         <div class="head-tools">
           <div class="chips" id="platformFilters"></div>
           <label class="switch"><input type="checkbox" id="chatAutoscroll" checked /><span></span>Автоскролл</label>
         </div>
       </header>
+      <div class="chat-layout">
+      <div class="chat-col">
       <div class="chat-wrap">
         <div class="chat" id="chatFeed"></div>
         <form class="chat-input" id="chatForm">
@@ -56,7 +60,6 @@
             <option value="twitch">twitch</option>
             <option value="youtube">youtube</option>
             <option value="kick">kick</option>
-            <option value="trovo">trovo</option>
             <option value="vkplay">vkplay</option>
           </select>
           <input id="chatText" placeholder="Написать в чат (или команду !sr …)" autocomplete="off" />
@@ -64,6 +67,29 @@
         </form>
       </div>
       <div class="botline" id="botLine"></div>
+      </div>
+
+      <!-- правая колонка: мини-статистика донатов -->
+      <aside class="stats-rail" id="statsRail">
+        <div class="rail-head">
+          <h3>Донаты</h3>
+          <button class="btn ghost tiny" data-view-jump="stats">Вся статистика</button>
+        </div>
+        <div class="rail-hero">
+          <span class="rail-label">Сегодня</span>
+          <b id="railToday">0 ₽</b>
+          <small id="railTodayCount">0 донатов</small>
+        </div>
+        <div class="rail-grid">
+          <div><span>За неделю</span><b id="railWeek">0 ₽</b></div>
+          <div><span>За месяц</span><b id="railMonth">0 ₽</b></div>
+          <div><span>Средний</span><b id="railAvg">0 ₽</b></div>
+          <div><span>Максимум</span><b id="railMax">0 ₽</b></div>
+        </div>
+        <div class="rail-sub">Последние донаты</div>
+        <div class="rail-feed" id="railFeed"><div class="empty small">Пока пусто</div></div>
+      </aside>
+      </div>
     </section>
 
     <!-- ── ДОНАТЫ ──────────────────────────────────────────────────────── -->
@@ -107,6 +133,197 @@
             <label>Сообщение<input id="tdMsg" value="Закажи трек: https://youtu.be/dQw4w9WgXcQ" /></label>
             <button class="btn">Отправить тестовый донат</button>
           </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── СТАТИСТИКА ДОНАТОВ ─────────────────────────────────────────── -->
+    <section class="view" id="view-stats">
+      <header class="view-head">
+        <div>
+          <h1>Статистика донатов</h1>
+          <p class="muted">Сводка по дням, источникам и зрителям</p>
+        </div>
+        <div class="head-tools">
+          <button class="btn ghost" id="btnStatsRefresh">Обновить</button>
+        </div>
+      </header>
+
+      <div class="stats">
+        <div class="stat"><span class="stat-label">Всего</span><b id="stTotal">0 ₽</b></div>
+        <div class="stat"><span class="stat-label">Сегодня</span><b id="stToday">0 ₽</b></div>
+        <div class="stat"><span class="stat-label">За неделю</span><b id="stWeek">0 ₽</b></div>
+        <div class="stat"><span class="stat-label">За месяц</span><b id="stMonth">0 ₽</b></div>
+        <div class="stat"><span class="stat-label">Донатов</span><b id="stCount">0</b></div>
+        <div class="stat"><span class="stat-label">Средний</span><b id="stAvg">0 ₽</b></div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="card">
+          <div class="card-head"><h2>По дням</h2><span class="muted small">14 дней</span></div>
+          <div class="chart" id="stChart"><div class="empty">Данных пока нет</div></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Источники</h2></div>
+          <div class="src-list" id="stSources"><div class="empty">Нет данных</div></div>
+        </div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="card">
+          <div class="card-head"><h2>Топ донатеров</h2><span class="muted small">за всё время</span></div>
+          <div class="top-list" id="stTop"><div class="empty">Нет данных</div></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>История</h2><span class="muted small">последние 50</span></div>
+          <div class="feed hist" id="stHistory"><div class="empty">Пока тихо</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── ПОЛОСКА ДОНАТОВ ─────────────────────────────────────────────── -->
+    <section class="view" id="view-goal">
+      <header class="view-head">
+        <div>
+          <h1>Полоска донатов</h1>
+          <p class="muted">Цель, прогресс и оформление для экрана стрима</p>
+        </div>
+        <div class="head-tools">
+          <button class="btn ghost" id="btnGoalCopy">📋 ссылка для OBS</button>
+          <button class="btn" id="btnGoalSave">Сохранить</button>
+        </div>
+      </header>
+
+      <div class="goal-layout">
+        <!-- предпросмотр -->
+        <div class="card goal-preview-card">
+          <div class="card-head">
+            <h2>Предпросмотр</h2>
+            <span class="muted small">обновляется сразу</span>
+          </div>
+          <div class="goal-stage" id="goalStage">
+            <div class="goal-widget" id="goalWidget">
+              <div class="gw-head">
+                <div class="gw-title" id="gwTitle">Цель стрима <small id="gwMode">за сегодня</small></div>
+                <div class="gw-nums" id="gwNums">
+                  <span class="gw-now" id="gwNow">0 ₽</span>
+                  <span class="gw-of" id="gwOf">из 5 000 ₽</span>
+                  <span class="gw-pct" id="gwPct">0%</span>
+                </div>
+              </div>
+              <div class="gw-track" id="gwTrack">
+                <div class="gw-fill" id="gwFill"><div class="gw-shine"></div><div class="gw-stripes" id="gwStripes"></div></div>
+                <div class="gw-glow" id="gwGlow"></div>
+              </div>
+            </div>
+          </div>
+          <div class="goal-quick">
+            <button class="btn ghost tiny" id="btnGoalPlus1000">+1000 собранного</button>
+            <button class="btn ghost tiny" id="btnGoalPlus500">+500</button>
+            <button class="btn ghost tiny" id="btnGoalReset">Сбросить</button>
+            <span class="muted small" id="goalSourceNote"></span>
+          </div>
+          <div class="hint">
+            Оверлей: <code id="urlGoal">—</code>
+            <button class="btn ghost tiny" data-copy="urlGoal">копировать</button>
+          </div>
+        </div>
+
+        <!-- настройки -->
+        <div class="card goal-settings">
+          <div class="card-head"><h2>Настройки</h2></div>
+
+          <div class="gs-group">
+            <span class="gs-label">Готовые стили</span>
+            <div class="preset-row" id="goalPresets">
+              <button class="preset" data-preset="purple">Фиолетовый</button>
+              <button class="preset" data-preset="fire">Огонь</button>
+              <button class="preset" data-preset="mint">Мята</button>
+              <button class="preset" data-preset="gold">Золото</button>
+              <button class="preset" data-preset="ice">Лёд</button>
+              <button class="preset" data-preset="mono">Минимал</button>
+            </div>
+          </div>
+
+          <div class="gs-group">
+            <span class="gs-label">Что считаем</span>
+            <div class="gs-row">
+              <label class="sfield"><span class="lbl">Название цели</span>
+                <input id="gTitle" value="Цель стрима" /></label>
+              <label class="sfield"><span class="lbl">Режим</span>
+                <select id="gMode">
+                  <option value="today">За сегодня</option>
+                  <option value="week">За неделю</option>
+                  <option value="month">За месяц</option>
+                  <option value="total">За всё время</option>
+                  <option value="custom">Вручную (ползунок)</option>
+                </select></label>
+            </div>
+            <div class="gs-row">
+              <label class="sfield"><span class="lbl">Цель, ₽</span>
+                <input type="number" id="gTarget" value="5000" min="1" /></label>
+              <label class="sfield" id="gCustomWrap"><span class="lbl">Собрано вручную, ₽</span>
+                <input type="number" id="gCustom" value="0" min="0" /></label>
+            </div>
+          </div>
+
+          <div class="gs-group">
+            <span class="gs-label">Цвета</span>
+            <div class="gs-row">
+              <label class="sfield color"><span class="lbl">Начало</span>
+                <input type="color" id="gAccent" value="#a970ff" /></label>
+              <label class="sfield color"><span class="lbl">Конец</span>
+                <input type="color" id="gAccent2" value="#ff4fa3" /></label>
+              <label class="sfield color"><span class="lbl">Текст</span>
+                <input type="color" id="gText" value="#ffffff" /></label>
+            </div>
+          </div>
+
+          <div class="gs-group">
+            <span class="gs-label">Размеры</span>
+            <div class="gs-row">
+              <label class="sfield"><span class="lbl">Толщина полоски, px</span>
+                <input type="range" id="gBarHeight" min="6" max="46" value="14" /></label>
+              <label class="sfield"><span class="lbl">Скругление, px</span>
+                <input type="range" id="gRadius" min="0" max="30" value="24" /></label>
+            </div>
+            <div class="gs-row">
+              <label class="sfield"><span class="lbl">Размер шрифта, px</span>
+                <input type="range" id="gFontSize" min="10" max="30" value="15" /></label>
+              <label class="sfield"><span class="lbl">Высота блока, px</span>
+                <input type="range" id="gHeight" min="24" max="90" value="34" /></label>
+            </div>
+          </div>
+
+          <div class="gs-group">
+            <span class="gs-label">Что показывать</span>
+            <div class="gs-toggles">
+              <label class="stoggle"><input type="checkbox" id="gShowTitle" checked /> Название цели</label>
+              <label class="stoggle"><input type="checkbox" id="gShowTarget" checked /> «из 5 000 ₽»</label>
+              <label class="stoggle"><input type="checkbox" id="gShowPercent" checked /> Проценты</label>
+              <label class="stoggle"><input type="checkbox" id="gShowTop" /> Лучший донатер ★</label>
+            </div>
+            <label class="sfield"><span class="lbl">Цифры в подписи</span>
+              <select id="gLabelMode">
+                <option value="both">Сумма и проценты</option>
+                <option value="money">Только сумма</option>
+                <option value="percent">Только проценты</option>
+              </select></label>
+          </div>
+
+          <div class="gs-group">
+            <span class="gs-label">Эффекты</span>
+            <div class="gs-toggles">
+              <label class="stoggle"><input type="checkbox" id="gAnimate" checked /> Плавная анимация</label>
+              <label class="stoggle"><input type="checkbox" id="gGlow" checked /> Свечение</label>
+              <label class="stoggle"><input type="checkbox" id="gStripes" /> Полосатая заливка</label>
+              <label class="stoggle"><input type="checkbox" id="gCelebrate" checked /> Конфетти при цели</label>
+            </div>
+          </div>
+
+          <div class="gs-group">
+            <label class="stoggle"><input type="checkbox" id="gEnabled" checked /> Показывать полоску на стриме</label>
+          </div>
         </div>
       </div>
     </section>
@@ -219,8 +436,7 @@
                   <option value="twitch">twitch</option>
                   <option value="youtube">youtube</option>
                   <option value="kick">kick</option>
-                  <option value="trovo">trovo</option>
-                  <option value="vkplay">vkplay</option>
+                        <option value="vkplay">vkplay</option>
                 </select>
               </label>
               <label>Ник<input id="ptUser" placeholder="Mira" /></label>

@@ -1,6 +1,6 @@
 {
   "name": "stream-hub",
-  "version": "1.1.7",
+  "version": "1.2.1",
   "description": "Мультичат, донаты, треки и клипы для стримера — панель управления и OBS-оверлеи",
   "main": "main.js",
   "type": "commonjs",
@@ -36,6 +36,7 @@
     },
     "files": [
       "main.js",
+      "preload.js",
       "standalone.js",
       "src/**/*",
       "public/**/*",

@@ -36,6 +36,7 @@ const OVERLAYS = [
   { key:'overlayDonate', name:'Донат-алерт', size:'800 × 400', desc:'Всплывает на донат + звук', preview:true },
   { key:'overlayClips', name:'Клип-алерт', size:'960 × 600', desc:'Проигрывает клип из доната или команды', preview:true },
   { key:'overlayTracks', name:'Сейчас играет', size:'420 × 120', desc:'Плашка текущего трека', preview:true },
+  { key:'overlayGoal', name:'Полоска донатов', size:'720 × 90', desc:'Цель стрима, прогресс, проценты. Цвета — во вкладке «Полоска»', preview:true, previewQuery:'?preview=1' },
   { key:'overlayPlayer', name:'Плеер — только звук', size:'320 × 180', desc:'Звук без картинки. Добавьте и скройте из эфира', preview:false },
   { key:'overlayPlayerVideo', name:'Плеер — со видео', size:'960 × 540', desc:'Видео YouTube/SoundCloud на экране + звук', preview:true },
 ];
@@ -50,7 +51,7 @@ SH.api('/api/state').then((st) => {
         <button class="btn" data-copy="u_${o.key}">копировать</button>
         <a class="btn primary" href="${SH.esc(st.urls[o.key])}" target="_blank" rel="noreferrer">открыть</a>
       </div>
-      ${o.preview ? `<iframe src="${SH.esc(st.urls[o.key])}" loading="lazy"></iframe>` : ''}
+      ${o.preview ? `<iframe src="${SH.esc(st.urls[o.key])}${o.previewQuery || ''}" loading="lazy"></iframe>` : ''}
     </div>`).join('');
 
   document.querySelectorAll('[data-copy]').forEach((btn) => {

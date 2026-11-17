@@ -4,7 +4,7 @@
     config: null,
     urls: {},
     chat: [],
-    filters: new Set(['twitch', 'youtube', 'kick', 'trovo', 'vkplay', 'manual']),
+    filters: new Set(['twitch', 'youtube', 'kick', 'vkplay', 'manual']),
     autoscroll: true,
     player: { current: null, queue: [], elapsed: 0, paused: false },
     donations: { total: 0, today: 0, count: 0, bySource: {} },
@@ -32,6 +32,8 @@
     play: '<path d="M8 5v14l11-7Z"/>',
     pause: '<rect x="7" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>',
     next: '<path d="M6 5l9 7-9 7Z"/><rect x="17" y="5" width="2.5" height="14" rx="1"/>',
+    chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+    target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1"/>',
   };
   function paintIcons(root = document) {
     root.querySelectorAll('i.ico[data-ico]').forEach((el) => {
@@ -42,8 +44,8 @@
     });
   }
   const PLATFORM_LABEL = {
-    twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', trovo: 'Trovo', vkplay: 'VK Play',
-    manual: 'панель', demo: 'демо', test: 'тест', donatex: 'DonateX', donationalerts: 'DonationAlerts',
+    twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', vkplay: 'VK Play',
+    manual: 'панель', demo: 'демо', test: 'тестовый', donatex: 'DonateX', donationalerts: 'DonationAlerts',
     donatepay: 'DonatePay', webhook: 'вебхук',
   };
 
@@ -54,6 +56,8 @@
         $$('#nav .nav-item').forEach((b) => b.classList.toggle('active', b === btn));
         $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${btn.dataset.view}`));
         if (btn.dataset.view === 'settings') renderSettings();
+        if (btn.dataset.view === 'stats') renderStats();
+        if (btn.dataset.view === 'goal') loadGoal();
       });
     });
   }
@@ -80,6 +84,7 @@
     renderPlayer();
     renderQueue();
     renderDonations();
+    loadStats().then(renderRail);
     renderClips();
     renderPoints();
     renderUrls();
@@ -103,7 +108,6 @@
       { key: 'twitch', label: 'Twitch', note: S.adapters.twitch?.hasToken ? 'токен есть' : 'аноним' },
       { key: 'youtube', label: 'YouTube' },
       { key: 'kick', label: 'Kick' },
-      { key: 'trovo', label: 'Trovo' },
       { key: 'vkplay', label: 'VK Play' },
       { key: 'donatex', label: 'DonateX' },
     ];
@@ -129,7 +133,7 @@
   // ── чат ──────────────────────────────────────────────────────────────────
   function renderFilters() {
     const host = $('#platformFilters');
-    const platforms = ['twitch', 'youtube', 'kick', 'trovo', 'vkplay', 'manual'];
+    const platforms = ['twitch', 'youtube', 'kick', 'vkplay', 'manual'];
     host.innerHTML = platforms.map((p) =>
       `<button class="chip ${S.filters.has(p) ? 'on' : ''}" data-filter="${p}">${PLATFORM_LABEL[p]}</button>`).join('');
     $$('.chip', host).forEach((chip) => {
@@ -330,6 +334,320 @@
   }
 
   // ── донаты ───────────────────────────────────────────────────────────────
+  // ── полоска донатов ──────────────────────────────────────────────────────
+  const GOAL_PRESETS = {
+    purple: { accent: '#a970ff', accent2: '#ff4fa3', textColor: '#ffffff' },
+    fire:   { accent: '#ff7a18', accent2: '#ff2d55', textColor: '#ffffff' },
+    mint:   { accent: '#4ade80', accent2: '#22d3ee', textColor: '#04231a' },
+    gold:   { accent: '#ffd35c', accent2: '#ff9f1a', textColor: '#2a1a00' },
+    ice:    { accent: '#7dd3fc', accent2: '#6366f1', textColor: '#ffffff' },
+    mono:   { accent: '#e5e7eb', accent2: '#9ca3af', textColor: '#111827' },
+  };
+
+  let goalState = null;
+  let goalTimer = null;
+
+  const GOAL_FIELDS = {
+    gTitle:      { key: 'title', type: 'str' },
+    gMode:       { key: 'mode', type: 'str' },
+    gTarget:     { key: 'target', type: 'num' },
+    gCustom:     { key: 'customCurrent', type: 'num' },
+    gAccent:     { key: 'accent', type: 'str' },
+    gAccent2:    { key: 'accent2', type: 'str' },
+    gText:       { key: 'textColor', type: 'str' },
+    gBarHeight:  { key: 'barHeight', type: 'num' },
+    gRadius:     { key: 'radius', type: 'num' },
+    gFontSize:   { key: 'fontSize', type: 'num' },
+    gHeight:     { key: 'height', type: 'num' },
+    gShowTitle:  { key: 'showTitle', type: 'bool' },
+    gShowTarget: { key: 'showTarget', type: 'bool' },
+    gShowPercent:{ key: 'showPercent', type: 'bool' },
+    gShowTop:    { key: 'showTop', type: 'bool' },
+    gLabelMode:  { key: 'labelMode', type: 'str' },
+    gAnimate:    { key: 'animate', type: 'bool' },
+    gGlow:       { key: 'glow', type: 'bool' },
+    gStripes:    { key: 'stripes', type: 'bool' },
+    gCelebrate:  { key: 'celebrate', type: 'bool' },
+    gEnabled:    { key: 'enabled', type: 'bool' },
+  };
+
+  const money0 = (n) => `${Math.round(Number(n) || 0).toLocaleString('ru-RU')} ₽`;
+
+  /** Собрать текущие значения из полей вкладки */
+  function readGoalForm() {
+    const out = {};
+    for (const [id, f] of Object.entries(GOAL_FIELDS)) {
+      const el = $(`#${id}`);
+      if (!el) continue;
+      if (f.type === 'bool') out[f.key] = el.checked;
+      else if (f.type === 'num') out[f.key] = Number(el.value) || 0;
+      else out[f.key] = el.value;
+    }
+    return out;
+  }
+
+  /** Записать конфиг в поля вкладки */
+  function fillGoalForm(cfg) {
+    for (const [id, f] of Object.entries(GOAL_FIELDS)) {
+      const el = $(`#${id}`);
+      if (!el) continue;
+      const v = cfg[f.key];
+      if (f.type === 'bool') el.checked = Boolean(v);
+      else el.value = v ?? '';
+    }
+    $('#gCustomWrap').style.display = (cfg.mode === 'custom') ? '' : 'none';
+  }
+
+  /** Нарисовать предпросмотр по текущим полям (без запроса к серверу) */
+  function paintGoalPreview(goal) {
+    const cfg = goal?.config || readGoalForm();
+    const target = Math.max(1, Number(cfg.target) || 1);
+    // предпросмотр: для «вручную» берём поле, иначе — реальные цифры с сервера
+    const current = cfg.mode === 'custom'
+      ? Math.max(0, Number(cfg.customCurrent) || 0)
+      : Math.max(0, Number(goal?.current) || 0);
+    const pct = Math.max(0, Math.min(100, (current / target) * 100));
+
+    // корень предпросмотра: сама вкладка (id стабилен)
+    const state1 = $('#view-goal');
+    if (!state1) return;
+
+    const title = $('#gwTitle');
+    title.innerHTML = cfg.showTitle === false ? '' :
+      `${esc(cfg.title || 'Цель стрима')}<small>${
+        { today: 'за сегодня', week: 'за неделю', month: 'за месяц', total: 'за всё время', custom: 'вручную' }[cfg.mode] || ''
+      }</small>`;
+    title.style.color = cfg.textColor || '#fff';
+
+    const parts = [];
+    if (cfg.labelMode !== 'percent') {
+      parts.push(`<span class="gw-now">${money0(current)}</span>`);
+      if (cfg.showTarget !== false) parts.push(`<span class="gw-of">из ${money0(target)}</span>`);
+    }
+    if (cfg.showPercent !== false && cfg.labelMode !== 'money') {
+      parts.push(`<span class="gw-pct">${Math.round(pct)}%</span>`);
+    }
+    const nums = $('#gwNums');
+    nums.innerHTML = parts.join(' ');
+    nums.style.color = cfg.textColor || '#fff';
+
+    const track = $('#gwTrack');
+    track.style.height = `${cfg.barHeight || 14}px`;
+    track.style.borderRadius = `${cfg.radius ?? 999}px`;
+
+    const fill = $('#gwFill');
+    fill.style.background = `linear-gradient(90deg, ${cfg.accent}, ${cfg.accent2})`;
+    fill.style.width = `${pct}%`;
+
+    const set = (sel, prop, val) => {
+      const node = $(sel);
+      if (!node) return;
+      node.style[prop] = val;
+    };
+    set('#gwStripes', 'display', cfg.stripes ? 'block' : 'none');
+    set('#gwGlow', 'display', cfg.glow === false ? 'none' : '');
+    set('#gwGlow', 'background', `linear-gradient(90deg, ${cfg.accent}, ${cfg.accent2})`);
+    set('#view-goal', 'fontSize', `${cfg.fontSize || 15}px`);
+  }
+
+  /** Загрузить состояние полоски с сервера */
+  async function loadGoal() {
+    try {
+      const { goal } = await SH.api('/api/goal');
+      goalState = goal;
+      fillGoalForm(goal.config);
+      paintGoalPreview(goal);
+      const pct = Math.round(goal.percent);
+      $('#navGoalPct').textContent = `${pct}%`;
+      $('#goalSourceNote').textContent = goal.config.mode === 'custom'
+        ? 'собрано задано вручную'
+        : `считается ${goal.modeLabel}: ${money0(goal.current)}`;
+      const url = S.urls?.overlayGoal || `${location.origin}/overlay/goal.html`;
+      $('#urlGoal').textContent = url;
+      return goal;
+    } catch { return null; }
+  }
+
+  async function saveGoal(patch) {
+    try {
+      const { goal } = await SH.api('/api/goal', { method: 'POST', body: patch });
+      goalState = goal;
+      paintGoalPreview(goal);
+      $('#navGoalPct').textContent = `${Math.round(goal.percent)}%`;
+      return goal;
+    } catch (err) { SH.toast(err.message, 'err'); return null; }
+  }
+
+  function initGoal() {
+    if (!$('#view-goal')) return;
+
+    // живое обновление предпросмотра при любом изменении
+    Object.keys(GOAL_FIELDS).forEach((id) => {
+      const el = $(`#${id}`);
+      if (!el) return;
+      el.addEventListener('input', () => {
+        const cfg = readGoalForm();
+        if (el.id === 'gMode') $('#gCustomWrap').style.display = cfg.mode === 'custom' ? '' : 'none';
+        paintGoalPreview({ config: cfg, current: goalState?.current, percent: 0 });
+      });
+      // сохранение по отпусканию (для range/color — сразу)
+      el.addEventListener('change', () => {
+        const cfg = readGoalForm();
+        clearTimeout(goalTimer);
+        goalTimer = setTimeout(() => saveGoal(cfg), 250);
+      });
+    });
+
+    // пресеты
+    $$('#goalPresets .preset').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = GOAL_PRESETS[btn.dataset.preset];
+        if (!preset) return;
+        $$('#goalPresets .preset').forEach((b) => b.classList.toggle('on', b === btn));
+        $('#gAccent').value = preset.accent;
+        $('#gAccent2').value = preset.accent2;
+        $('#gText').value = preset.textColor;
+        saveGoal({ ...readGoalForm(), ...preset });
+      });
+    });
+
+    // быстрые кнопки
+    const adjust = async (delta) => {
+      try {
+        const { goal } = await SH.api('/api/goal/adjust', { method: 'POST', body: { delta } });
+        goalState = goal;
+        fillGoalForm(goal.config);
+        paintGoalPreview(goal);
+        $('#navGoalPct').textContent = `${Math.round(goal.percent)}%`;
+      } catch (err) { SH.toast(err.message, 'err'); }
+    };
+    $('#btnGoalPlus1000')?.addEventListener('click', () => adjust(1000));
+    $('#btnGoalPlus500')?.addEventListener('click', () => adjust(500));
+    $('#btnGoalReset')?.addEventListener('click', async () => {
+      // сброс: вернуть авторежим по донатам
+      await saveGoal({ mode: 'today', customCurrent: 0 });
+      await loadGoal();
+      SH.toast('Сброшено: снова считаем по донатам', 'ok');
+    });
+
+    $('#btnGoalSave')?.addEventListener('click', async () => {
+      const goal = await saveGoal(readGoalForm());
+      if (goal) SH.toast('Полоска сохранена', 'ok');
+    });
+
+    $('#btnGoalCopy')?.addEventListener('click', async () => {
+      const url = $('#urlGoal').textContent;
+      try { await navigator.clipboard.writeText(url); SH.toast('Ссылка скопирована', 'ok'); }
+      catch { window.prompt('Скопируйте ссылку:', url); }
+    });
+
+    loadGoal();
+    // раз в 20 секунд подтягиваем реальные суммы (донаты могли прийти)
+    setInterval(() => {
+      if ($('#view-goal')?.classList.contains('active')) loadGoal();
+    }, 20000);
+  }
+
+  // ── статистика донатов ───────────────────────────────────────────────────
+  const money = (n) => `${Math.round(Number(n) || 0).toLocaleString('ru-RU')} ₽`;
+
+  async function loadStats() {
+    try {
+      const { stats } = await SH.api('/api/donations/stats');
+      S.stats = stats;
+      return stats;
+    } catch { return null; }
+  }
+
+  /** Правая панель в мультичате — короткая сводка */
+  function renderRail(stats) {
+    if (!stats) return;
+    $('#railToday').textContent = money(stats.today);
+    $('#railTodayCount').textContent = `${stats.count} донатов всего`;
+    $('#railWeek').textContent = money(stats.week);
+    $('#railMonth').textContent = money(stats.month);
+    $('#railAvg').textContent = money(stats.avg);
+    $('#railMax').textContent = money(stats.max);
+    $('#navStatsTotal').textContent = stats.total ? money(stats.total) : '—';
+
+    const feed = $('#railFeed');
+    if (!stats.recent.length) { feed.innerHTML = '<div class="empty small">Пока пусто</div>'; return; }
+    feed.innerHTML = stats.recent.slice(0, 30).map((d) => `
+      <div class="rail-item">
+        <span class="ru">${esc(d.user)}</span>
+        <span class="ra">${money(d.amount)}</span>
+      </div>`).join('');
+  }
+
+  /** Полная вкладка «Статистика донатов» */
+  async function renderStats() {
+    const stats = await loadStats();
+    if (!stats) return;
+    renderRail(stats);
+
+    $('#stTotal').textContent = money(stats.total);
+    $('#stToday').textContent = money(stats.today);
+    $('#stWeek').textContent = money(stats.week);
+    $('#stMonth').textContent = money(stats.month);
+    $('#stCount').textContent = stats.count;
+    $('#stAvg').textContent = money(stats.avg);
+
+    // график по дням
+    const chart = $('#stChart');
+    const maxDay = Math.max(1, ...stats.byDay.map((d) => d.amount));
+    if (!stats.count) {
+      chart.innerHTML = '<div class="empty">Данных пока нет — проведите тестовый донат</div>';
+    } else {
+      chart.innerHTML = stats.byDay.map((d) => {
+        const h = Math.round((d.amount / maxDay) * 150);
+        const label = d.date.slice(8) + '.' + d.date.slice(5, 7);
+        return `<div class="chart-bar" title="${d.date}: ${money(d.amount)} (${d.count})">
+          <span class="val">${d.amount ? Math.round(d.amount) : ''}</span>
+          <div class="fill" style="height:${h}px"></div>
+          <span class="lbl">${label}</span>
+        </div>`;
+      }).join('');
+    }
+
+    // источники
+    const src = Object.entries(stats.bySource).sort((a, b) => b[1].amount - a[1].amount);
+    const maxSrc = Math.max(1, ...src.map(([, v]) => v.amount));
+    $('#stSources').innerHTML = src.length
+      ? src.map(([name, v]) => `
+        <div class="src-row">
+          <span class="sn">${esc(PLATFORM_LABEL[name] || name)}</span>
+          <span class="sb"><i style="width:${Math.round((v.amount / maxSrc) * 100)}%"></i></span>
+          <span class="sv">${money(v.amount)} · ${v.count}</span>
+        </div>`).join('')
+      : '<div class="empty">Нет данных</div>';
+
+    // топ донатеров
+    $('#stTop').innerHTML = stats.top.length
+      ? stats.top.map((u, i) => `
+        <div class="top-row">
+          <span class="place ${i < 3 ? `p${i + 1}` : ''}">${i + 1}</span>
+          <span class="tu">${esc(u.user)} <span class="tc">${u.count}×</span></span>
+          <span class="ta">${money(u.amount)}</span>
+        </div>`).join('')
+      : '<div class="empty">Нет данных</div>';
+
+    // история
+    $('#stHistory').innerHTML = stats.recent.length
+      ? stats.recent.map((d) => `
+        <div class="don">
+          <div class="don-top">
+            <span class="don-user">${esc(d.user)}</span>
+            <span class="don-amount">${money(d.amount)}</span>
+          </div>
+          ${d.message ? `<div class="don-msg">${SH.linkify(d.message)}</div>` : ''}
+          <div class="don-meta">
+            <span class="tag">${esc(PLATFORM_LABEL[d.source] || d.source)}</span>
+            <span>${new Date(d.ts).toLocaleString('ru-RU')}</span>
+          </div>
+        </div>`).join('')
+      : '<div class="empty">Пока тихо</div>';
+  }
+
   function renderDonations() {
     const d = S.donations || {};
     $('#statTotal').textContent = `${Math.round(d.total || 0)} ₽`;
@@ -361,6 +679,7 @@
     S.donationsList = S.donationsList.slice(0, 100);
     S.donations.count = (S.donations.count || 0) + 1;
     renderDonations();
+    loadStats().then((st) => { renderRail(st); if ($('#view-stats')?.classList.contains('active')) renderStats(); });
     const prev = $('#donatePreview');
     prev.innerHTML = `<div class="dp-user">${esc(d.user)}</div>
       <div class="dp-amount">${d.amount} ${esc(d.currency)}</div>
@@ -463,11 +782,8 @@
     {
       title: 'Twitch', icon: 'twitch', fields: [
         { path: 'twitch.enabled', label: 'Включить', type: 'bool' },
-        { path: 'twitch.channel', label: 'Канал', hint: 'логин, без #' },
-        { path: 'twitch.username', label: 'Бот-аккаунт (логин)', hint: 'для отправки сообщений в чат' },
-        { path: 'twitch.oauth', label: 'OAuth токен', type: 'password', hint: 'oauth:xxxx — чат и команды' },
-        { path: 'twitch.clientId', label: 'Client-Id', hint: 'для клипов и OAuth-входа' },
-        { path: 'twitch.clientSecret', label: 'Client Secret', type: 'password' },
+        { path: 'twitch.channel', label: 'Канал', hint: 'логин, без # — подставится сам после входа' },
+        { path: 'twitch.username', label: 'Бот-аккаунт (логин)', hint: 'необязательно: второй аккаунт для ответов' },
       ],
     },
     {
@@ -477,7 +793,6 @@
       ],
     },
     { title: 'Kick', icon: 'kick', fields: [{ path: 'kick.enabled', label: 'Включить', type: 'bool' }, { path: 'kick.channel', label: 'Канал (slug)' }] },
-    { title: 'Trovo', icon: 'trovo', fields: [{ path: 'trovo.enabled', label: 'Включить', type: 'bool' }, { path: 'trovo.channelId', label: 'Channel ID' }, { path: 'trovo.clientId', label: 'Client-Id' }] },
     {
       title: 'VK Play Live', icon: 'vkplay', fields: [
         { path: 'vkplay.enabled', label: 'Включить', type: 'bool' },
@@ -487,12 +802,9 @@
     },
     {
       title: 'Донаты', icon: 'money', fields: [
-        { path: 'donations.donationAlerts.enabled', label: 'DonationAlerts включить', type: 'bool' },
-        { path: 'donations.donationAlerts.token', label: 'DA token', type: 'password' },
+        { path: 'donations.donationAlerts.enabled', label: 'DonationAlerts включить', type: 'bool', hint: 'токен подставляется кнопкой «Войти» в блоке «Вход в аккаунты»' },
         { path: 'donations.donatePay.enabled', label: 'DonatePay включить', type: 'bool' },
-        { path: 'donations.donatePay.token', label: 'DonatePay token', type: 'password' },
         { path: 'donations.donateX.enabled', label: 'DonateX включить', type: 'bool' },
-        { path: 'donations.donateX.token', label: 'DonateX token', type: 'password', hint: 'кабинет → Настройки → API и доступ' },
         { path: 'donations.pollSeconds', label: 'Интервал опроса, с', type: 'number' },
         { path: 'donations.webhookSecret', label: 'Webhook secret', type: 'password', hint: 'POST /api/webhook/donation' },
       ],
@@ -595,71 +907,143 @@
       });
     }
 
-    renderTwitchLogin(host);
+    renderAccounts(host);
+    initLoginBridge();
   }
 
   /** Вход в Twitch: два аккаунта (канал и бот), без Client ID. Показывается всегда. */
-  function renderTwitchLogin(host) {
-    const channel = S.config?.twitch?.channel || '';
-    const bot = S.config?.twitch?.username || '';
-    const hasChannelToken = Boolean(S.adapters.twitch?.hasToken);
+  // ── Вход в аккаунты: кнопки вместо токенов ───────────────────────────────
+  const ACCOUNTS = [
+    { key: 'twitch', name: 'Twitch', hint: 'чат, команды, клипы', color: 'twitch' },
+    { key: 'youtube', name: 'YouTube', hint: 'чат и Super Chat', color: 'youtube' },
+    { key: 'kick', name: 'Kick', hint: 'чат и команды', color: 'kick' },
+    { key: 'vkplay', name: 'VK Play Live', hint: 'чат (ссылка на канал)', color: 'vkplay' },
+    { key: 'donationalerts', name: 'DonationAlerts', hint: 'донаты', color: 'money' },
+    { key: 'donatex', name: 'DonateX', hint: 'донаты', color: 'money' },
+    { key: 'donatepay', name: 'DonatePay', hint: 'донаты', color: 'money' },
+  ];
+
+  function accountStatus(key) {
+    const cfg = S.config || {};
+    if (key === 'twitch') {
+      return {
+        on: Boolean(S.adapters.twitch?.connected),
+        who: cfg.twitch?.channel || '',
+      };
+    }
+    if (key === 'youtube') {
+      return { on: Boolean(S.adapters.youtube?.connected), who: cfg.youtube?.liveId || '' };
+    }
+    if (key === 'kick') {
+      return { on: Boolean(S.adapters.kick?.connected), who: cfg.kick?.channel || '' };
+    }
+    if (key === 'vkplay') {
+      return { on: Boolean(S.adapters.vkplay?.connected), who: cfg.vkplay?.channelUrl || '' };
+    }
+    const d = cfg.donations || {};
+    if (key === 'donationalerts') return { on: Boolean(d.donationAlerts?.enabled), who: '' };
+    if (key === 'donatex') return { on: Boolean(d.donateX?.enabled), who: '' };
+    if (key === 'donatepay') return { on: Boolean(d.donatePay?.enabled), who: '' };
+    return { on: false, who: '' };
+  }
+
+  /** Кнопка «Войти»: в приложении — окно входа, в браузере — подсказка/форма. */
+  async function doLogin(key) {
+    // VK Play — не OAuth, а ссылка на канал
+    if (key === 'vkplay') {
+      const url = window.prompt('Ссылка на ваш канал VK Play Live:', S.config?.vkplay?.channelUrl || '');
+      if (!url) return;
+      await finishLogin(key, { channel: url.trim() });
+      return;
+    }
+
+    if (window.HubLogin?.available) {
+      const res = await window.HubLogin.open(key);
+      if (res?.error) SH.toast(res.error, 'err');
+      else SH.toast(`Открылось окно входа ${key}. Войдите в аккаунт — остальное сделается само.`, 'ok');
+      return;
+    }
+
+    SH.toast('Вход по кнопке работает в приложении Stream Hub. Здесь можно вставить токен.', 'err');
+    showManualToken(key);
+  }
+
+  /** Сохранить полученный токен на сервере */
+  async function finishLogin(key, payload) {
+    try {
+      const res = await SH.api(`/api/login/${key}`, { method: 'POST', body: payload });
+      SH.toast(`${key}: вход выполнен${res.login ? ` (${res.login})` : ''}`, 'ok');
+      await loadState();
+      renderSettings();
+    } catch (err) {
+      SH.toast(`${key}: ${err.message}`, 'err');
+    }
+  }
+
+  /** Резервный путь: вставить токен руками (для запуска из браузера) */
+  function showManualToken(key) {
+    const val = window.prompt(
+      `Вход в ${key}\n\nВставьте токен (или cookie), полученный на сайте ${key}.\nЭто разовый шаг — сохранится в настройках.`,
+      '',
+    );
+    if (!val) return;
+    const looksCookie = val.includes('=') && val.includes(';');
+    finishLogin(key, looksCookie ? { cookie: val } : { token: val });
+  }
+
+  function renderAccounts(host) {
+    const rows = ACCOUNTS.map((a) => {
+      const st = accountStatus(a.key);
+      return `
+        <div class="acc-row" data-acc="${a.key}">
+          <span class="acc-dot ${st.on ? 'on' : ''}"></span>
+          <div class="acc-name">
+            <b>${esc(a.name)}</b>
+            <small>${st.on ? `подключено${st.who ? ` · ${esc(st.who)}` : ''}` : esc(a.hint)}</small>
+          </div>
+          <button class="btn tiny" data-login="${a.key}">${st.on ? 'Перевойти' : 'Войти'}</button>
+          ${st.on ? `<button class="btn ghost tiny" data-logout="${a.key}">Выйти</button>` : ''}
+        </div>`;
+    }).join('');
 
     host.insertAdjacentHTML('beforeend', `
-      <div class="sgroup" data-group="Вход в Twitch">
-        <h3><i class="sdot" data-color="twitch"></i> Вход в Twitch</h3>
-        <p class="muted small">Никаких Client-Id и секретов. Нажмите «Открыть Twitch», разрешите доступ,
-          скопируйте ACCESS TOKEN и вставьте в поле — канал и логин подставятся сами.</p>
-
-        <div class="tw-row">
-          <div class="tw-role">${hasChannelToken ? '🟢' : '⚪'} <b>Канал</b>
-            <small class="muted">${channel ? esc(channel) : 'не подключён'}</small></div>
-          <button class="btn ghost tiny" id="btnTwOpenChannel">Открыть Twitch</button>
-          <input id="twTokenChannel" type="password" placeholder="вставить токен канала" autocomplete="off" />
-          <button class="btn tiny" id="btnTwLoginChannel">Войти</button>
-        </div>
-
-        <div class="tw-row" style="margin-top:8px">
-          <div class="tw-role">⚪ <b>Бот</b>
-            <small class="muted">${bot ? esc(bot) : 'не обязателен'}</small></div>
-          <button class="btn ghost tiny" id="btnTwOpenBot">Открыть Twitch</button>
-          <input id="twTokenBot" type="password" placeholder="токен бота (можно тот же аккаунт)" autocomplete="off" />
-          <button class="btn tiny" id="btnTwLoginBot">Войти</button>
-        </div>
-
-        <p class="hint" style="margin-top:8px">
-          <b>Канал</b> — аккаунт, с которого стримите: читает чат, пишет от вашего имени.<br>
-          <b>Бот</b> — не обязателен: второй аккаунт, чтобы ответы на команды шли от него.
-        </p>
-        <div id="twLoginOut" class="hint"></div>
+      <div class="sgroup" data-group="Вход в аккаунты">
+        <h3><i class="sdot" data-color="twitch"></i> Вход в аккаунты</h3>
+        <p class="muted small">Нажмите «Войти» — откроется настоящее окно платформы.
+          Введите там логин и пароль как обычно. Пароль никуда не передаётся и не сохраняется:
+          приложение получает только токен, который выдаёт сама платформа.</p>
+        <div class="acc-list">${rows}</div>
+        <p class="hint">Вход по кнопке работает в приложении Stream Hub.
+          Если открыли панель в браузере — кнопка предложит вставить токен вручную.</p>
       </div>`);
 
-    const AUTH_URL = 'https://twitchtokengenerator.com/?scope=chat%3Aread+chat%3Aedit+clips%3Aedit+channel%3Aread%3Aredemptions';
-    const openAuth = () => window.open(AUTH_URL, '_blank', 'noreferrer');
-    $('#btnTwOpenChannel').addEventListener('click', openAuth);
-    $('#btnTwOpenBot').addEventListener('click', openAuth);
+    host.querySelectorAll('[data-login]').forEach((btn) => {
+      btn.addEventListener('click', () => doLogin(btn.dataset.login));
+    });
+    host.querySelectorAll('[data-logout]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await SH.api(`/api/logout/${btn.dataset.logout}`, { method: 'POST' });
+          SH.toast(`${btn.dataset.logout}: вышли`, 'ok');
+          await loadState(); renderSettings();
+        } catch (err) { SH.toast(err.message, 'err'); }
+      });
+    });
+  }
 
-    const doLogin = async (role) => {
-      const input = role === 'bot' ? $('#twTokenBot') : $('#twTokenChannel');
-      const token = input.value.trim();
-      if (!token) return SH.toast('Сначала вставьте токен', 'err');
-      const btn = role === 'bot' ? $('#btnTwLoginBot') : $('#btnTwLoginChannel');
-      btn.disabled = true; btn.textContent = 'Проверяю…';
-      try {
-        const res = await SH.api('/api/twitch/login', { method: 'POST', body: { token, role } });
-        const scopes = (res.scopes || []).join(', ') || '—';
-        $('#twLoginOut').innerHTML = `✅ Вошли как <b>${esc(res.login)}</b> (${role === 'bot' ? 'бот' : 'канал'}).
-          Права: ${esc(scopes)}. Канал: <b>${esc(res.channel || '—')}</b>, пишет как <b>${esc(res.username || '—')}</b>`;
-        SH.toast(`Twitch: вошли как ${res.login}`, 'ok');
-        input.value = '';
-        await loadState();
-        renderSettings();
-      } catch (err) {
-        $('#twLoginOut').innerHTML = `❌ ${esc(err.message)}`;
-        SH.toast(err.message, 'err');
-      } finally { btn.disabled = false; btn.textContent = 'Войти'; }
-    };
-    $('#btnTwLoginChannel').addEventListener('click', () => doLogin('channel'));
-    $('#btnTwLoginBot').addEventListener('click', () => doLogin('bot'));
+  /** Приём результата из окна входа Electron */
+  function initLoginBridge() {
+    if (!window.HubLogin?.available) return;
+    window.HubLogin.onResult((payload) => {
+      if (!payload || payload.cancelled) return;
+      if (payload.error) { SH.toast(payload.error, 'err'); return; }
+      const { platform, token, cookie, extra } = payload;
+      if (!token && !cookie) {
+        SH.toast(`${platform}: вход не завершён — попробуйте ещё раз`, 'err');
+        return;
+      }
+      finishLogin(platform, { token, cookie, ...(extra || {}) });
+    });
   }
 
   function collectSettings() {
@@ -677,6 +1061,13 @@
   }
 
   function initSettings() {
+    $$('[data-view-jump]').forEach((b) => b.addEventListener('click', () => {
+      const target = b.dataset.viewJump;
+      $$('.nav-item').forEach((n) => n.classList.toggle('active', n.dataset.view === target));
+      $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${target}`));
+      if (target === 'stats') renderStats();
+    }));
+
     $('#btnSaveCfg').addEventListener('click', async () => {
       try {
         const patch = collectSettings();
@@ -697,6 +1088,10 @@
       catch (err) { SH.toast(err.message, 'err'); }
     });
   }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    $('#btnStatsRefresh')?.addEventListener('click', () => { renderStats(); SH.toast('Статистика обновлена', 'ok'); });
+  });
 
   // ── модалка оверлеев ─────────────────────────────────────────────────────
   const OVERLAYS = [
@@ -859,6 +1254,7 @@
   paintIcons();
   initNav();
   initChat();
+  initGoal();
   initPlayerCopy();
   initYtdlp();
   initTracks();
