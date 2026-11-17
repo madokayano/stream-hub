@@ -360,6 +360,24 @@
         <button class="btn">В очередь</button>
       </form>
 
+      <div class="tracks-help">
+        <div class="th-col">
+          <div class="th-title">Хочу видеть <b>ВИДЕО</b> трека на стриме</div>
+          <code>http://localhost:4555/overlay/player.html?video=1</code>
+          <span>Источник «Браузер», <b>960 × 540</b>. Кнопка — «📋 плеер со видео»</span>
+        </div>
+        <div class="th-col">
+          <div class="th-title">Хочу <b>только плашку</b> «сейчас играет»</div>
+          <code>http://localhost:4555/overlay/nowplaying.html</code>
+          <span>Источник «Браузер», <b>420 × 120</b>. Название, обложка, полоса трека</span>
+        </div>
+        <div class="th-col">
+          <div class="th-title">Музыка <b>фоном</b>, картинку не показываю</div>
+          <code>http://localhost:4555/overlay/player.html</code>
+          <span>Источник <b>320 × 180</b>, скрыть из эфира. Кнопка — «📋 только звук»</span>
+        </div>
+      </div>
+
       <div class="grid-player">
         <div class="card now">
           <div class="card-head"><h2>Сейчас играет</h2><span class="muted small" id="npTime">—</span></div>
@@ -372,7 +390,8 @@
               <div class="controls">
                 <button class="btn ghost tiny" id="btnPause">Пауза</button>
                 <button class="btn ghost tiny" id="btnSkip">Следующий</button>
-                <button class="btn ghost tiny" id="btnCopyPlayer" title="Скопировать ссылку плеера для OBS">📋 плеер для OBS</button>
+                <button class="btn ghost tiny" id="btnCopyPlayerVideo" title="Ссылка плеера с видео — для показа трека на экране">📋 плеер со видео</button>
+                <button class="btn ghost tiny" id="btnCopyPlayer" title="Ссылка плеера только со звуком — источник скрывается из эфира">📋 только звук</button>
               </div>
             </div>
           </div>

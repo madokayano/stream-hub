@@ -490,3 +490,27 @@ input[type="range"] { accent-color: #a970ff; width: 100%; }
   box-shadow: 0 0 8px rgba(255,255,255,.8), 0 0 14px currentColor;
   pointer-events: none; transition: left .8s cubic-bezier(.22,1.1,.36,1);
 }
+
+/* ── Подсказка на вкладке «Треки»: какая ссылка для чего ───────────────── */
+.tracks-help { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 1180px) { .tracks-help { grid-template-columns: 1fr; } }
+.th-col {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 11px 13px; border-radius: 11px;
+  background: rgba(255, 255, 255, .028);
+  border: 1px solid rgba(255, 255, 255, .06);
+}
+.th-title { font-size: 12.5px; font-weight: 600; }
+.th-title b { color: #c9b3ff; }
+.th-col code {
+  font-size: 11.5px; color: #9aa0b5; background: rgba(0, 0, 0, .28);
+  padding: 5px 8px; border-radius: 7px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.th-col span { font-size: 11.5px; color: #7d8296; line-height: 1.4; }
+.th-col span b { color: #b7a6d8; }
+
+
+/* кнопки под «Сейчас играет» — в один ряд, по центру при нехватке места */
+.now-body .controls { flex-wrap: wrap; gap: 6px; }
+.now-body .controls .btn { white-space: nowrap; }

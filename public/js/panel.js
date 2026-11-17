@@ -1217,20 +1217,31 @@
   }
 
   function initPlayerCopy() {
-    const btn = $('#btnCopyPlayer');
-    if (!btn) return;
-    btn.addEventListener('click', async () => {
-      const url = S.urls?.overlayPlayer || `${location.origin}/overlay/player.html`;
-      try {
-        await navigator.clipboard.writeText(url);
-        const old = btn.textContent;
-        btn.textContent = '✓ скопировано';
-        SH.toast('Ссылка плеера скопирована — вставьте её в OBS как источник «Браузер»', 'ok');
-        setTimeout(() => (btn.textContent = old), 1600);
-      } catch {
-        SH.toast(`Ссылка: ${url} (скопируйте вручную)`, 'err');
-      }
-    });
+    /** Один обработчик на кнопку: какой адрес и что показать в подсказке */
+    const bind = (selector, fallbackPath, toastText) => {
+      const btn = $(selector);
+      if (!btn) return;
+      btn.addEventListener('click', async () => {
+        const url = S.urls?.[selector === '#btnCopyPlayerVideo' ? 'overlayPlayerVideo' : 'overlayPlayer']
+          || `${location.origin}${fallbackPath}`;
+        try {
+          await navigator.clipboard.writeText(url);
+          const old = btn.textContent;
+          btn.textContent = '✓ скопировано';
+          SH.toast(`${toastText}${url}`, 'ok');
+          setTimeout(() => (btn.textContent = old), 1600);
+        } catch {
+          SH.toast(`Ссылка: ${url} (скопируйте вручную)`, 'err');
+        }
+      });
+    };
+
+    // видео: размер 960×540, картинка видна
+    bind('#btnCopyPlayerVideo', '/overlay/player.html?video=1',
+      'Скопировано — это плеер СО ВИДЕО (960×540). Вставьте в OBS как «Браузер»: ');
+    // только звук: 320×180, источник скрывается из эфира
+    bind('#btnCopyPlayer', '/overlay/player.html',
+      'Скопировано — это плеер ТОЛЬКО СО ЗВУКОМ (320×180, скройте из эфира): ');
   }
 
   function bindCopy() {
