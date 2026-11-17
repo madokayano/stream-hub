@@ -16,7 +16,10 @@ const DEFAULTS = {
   accent: '#a970ff',      // начало градиента заливки
   accent2: '#ff4fa3',     // конец градиента
   bg: 'rgba(13, 14, 19, 0.78)',
-  trackBg: 'rgba(255, 255, 255, 0.13)',
+  trackBg: 'rgba(20, 22, 30, 0.62)',
+  showGhost: true,
+  ghostOpacity: 0.3,
+  showKnob: true,
   trackBorder: true,
   trackBorderColor: 'rgba(255, 255, 255, 0.16)',
   border: 'rgba(255, 255, 255, 0.14)',

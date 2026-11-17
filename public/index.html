@@ -212,6 +212,8 @@
                 </div>
               </div>
               <div class="gw-track" id="gwTrack">
+                <div class="gw-ghost" id="gwGhost"></div>
+                <div class="gw-knob" id="gwKnob"></div>
                 <div class="gw-fill" id="gwFill"><div class="gw-shine"></div><div class="gw-stripes" id="gwStripes"></div></div>
                 <div class="gw-glow" id="gwGlow"></div>
               </div>
@@ -282,8 +284,12 @@
                 <input type="color" id="gTrackBg" value="#2b2f3d" /></label>
               <label class="stoggle"><input type="checkbox" id="gTrackBorder" checked /> Обводка полоски</label>
             </div>
-            <p class="muted small">Подложка — это «пустая» часть полоски. Сделайте её потемнее,
-              если полоска кажется слишком прозрачной.</p>
+            <div class="gs-toggles">
+              <label class="stoggle"><input type="checkbox" id="gShowGhost" checked /> Оттенок цветов на пустой части</label>
+              <label class="stoggle"><input type="checkbox" id="gShowKnob" checked /> Маркер на конце заливки</label>
+            </div>
+            <p class="muted small">Подложка — «пустая» часть полоски. Оттенок цветов показывает ваши
+              цвета даже при 0 ₽ — снимайте галочку, если нужна строгая серая полоса.</p>
           </div>
 
           <div class="gs-group">

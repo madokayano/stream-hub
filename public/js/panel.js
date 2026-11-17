@@ -379,6 +379,8 @@
     gText:       { key: 'textColor', type: 'str' },
     gTrackBg:    { key: 'trackBg', type: 'color' },
     gTrackBorder:{ key: 'trackBorder', type: 'bool' },
+    gShowGhost:  { key: 'showGhost', type: 'bool' },
+    gShowKnob:   { key: 'showKnob', type: 'bool' },
     gBarHeight:  { key: 'barHeight', type: 'num' },
     gRadius:     { key: 'radius', type: 'num' },
     gFontSize:   { key: 'fontSize', type: 'num' },
@@ -469,6 +471,21 @@
     const fill = $('#gwFill');
     fill.style.background = `linear-gradient(90deg, ${cfg.accent}, ${cfg.accent2})`;
     fill.style.width = `${pct}%`;
+
+    // «призрак» градиента под всей полоской — цвета видны при любом прогрессе
+    const ghost = $('#gwGhost');
+    if (ghost) {
+      ghost.style.background = `linear-gradient(90deg, ${cfg.accent}, ${cfg.accent2})`;
+      ghost.style.opacity = String(cfg.ghostOpacity ?? 0.3);
+      ghost.style.display = cfg.showGhost === false ? 'none' : '';
+    }
+    // маркер на конце заливки
+    const knob = $('#gwKnob');
+    if (knob) {
+      knob.style.left = `${Math.min(100, Math.max(0, pct))}%`;
+      knob.style.color = cfg.accent;
+      knob.style.display = cfg.showKnob === false ? 'none' : '';
+    }
 
     const set = (sel, prop, val) => {
       const node = $(sel);

@@ -481,3 +481,12 @@ input[type="range"] { accent-color: #a970ff; width: 100%; }
 }
 .preset:hover { background: rgba(255,255,255,.08); transform: translateY(-1px); }
 .preset.on { border-color: #a970ff; box-shadow: 0 0 0 2px rgba(169,112,255,.18); }
+
+/* призрак градиента и маркер в предпросмотре полоски */
+.gw-ghost { position: absolute; inset: 0; border-radius: inherit; opacity: .22; pointer-events: none; transition: opacity .3s; }
+.gw-knob {
+  position: absolute; top: 50%; width: 12px; height: 12px; border-radius: 50%;
+  transform: translate(-50%, -50%); background: #fff;
+  box-shadow: 0 0 8px rgba(255,255,255,.8), 0 0 14px currentColor;
+  pointer-events: none; transition: left .8s cubic-bezier(.22,1.1,.36,1);
+}

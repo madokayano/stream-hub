@@ -99,7 +99,10 @@ const DEFAULT_CONFIG = {
     accent: '#a970ff',
     accent2: '#ff4fa3',
     bg: 'rgba(13, 14, 19, 0.78)',
-    trackBg: 'rgba(255, 255, 255, 0.13)',        // «пустая» часть полоски
+    trackBg: 'rgba(20, 22, 30, 0.62)',           // «пустая» часть полоски
+    showGhost: true,                              // подсказка градиентом даже при 0 %
+    ghostOpacity: 0.3,
+    showKnob: true,                               // маркер на конце заливки
     trackBorder: true,                            // тонкая обводка полоски
     trackBorderColor: 'rgba(255, 255, 255, 0.16)',
     border: 'rgba(255, 255, 255, 0.14)',
