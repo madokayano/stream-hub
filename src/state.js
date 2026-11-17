@@ -99,6 +99,9 @@ const DEFAULT_CONFIG = {
     accent: '#a970ff',
     accent2: '#ff4fa3',
     bg: 'rgba(13, 14, 19, 0.78)',
+    trackBg: 'rgba(255, 255, 255, 0.13)',        // «пустая» часть полоски
+    trackBorder: true,                            // тонкая обводка полоски
+    trackBorderColor: 'rgba(255, 255, 255, 0.16)',
     border: 'rgba(255, 255, 255, 0.14)',
     textColor: '#ffffff',
     mutedColor: 'rgba(255, 255, 255, 0.66)',

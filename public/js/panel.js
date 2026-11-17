@@ -335,6 +335,28 @@
 
   // ── донаты ───────────────────────────────────────────────────────────────
   // ── полоска донатов ──────────────────────────────────────────────────────
+  /** rgba(...) или #rrggbb → #rrggbb (для input[type=color]) */
+  function rgbaToHex(v) {
+    const str = String(v || '').trim();
+    if (str.startsWith('#')) return str.length === 4
+      ? `#${str[1]}${str[1]}${str[2]}${str[2]}${str[3]}${str[3]}` : str;
+    const m = str.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/);
+    if (!m) return '#2b2f3d';
+    const h = (n) => Number(n).toString(16).padStart(2, '0');
+    return `#${h(m[1])}${h(m[2])}${h(m[3])}`;
+  }
+
+  /** #rrggbb → rgba(r,g,b,alpha) */
+  function hexToRgba(hex, alpha = 0.75) {
+    const h = String(hex || '').replace('#', '');
+    const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
+    if (full.length !== 6) return `rgba(43,47,61,${alpha})`;
+    const r = parseInt(full.slice(0, 2), 16);
+    const g = parseInt(full.slice(2, 4), 16);
+    const b = parseInt(full.slice(4, 6), 16);
+    return `rgba(${r},${g},${b},${alpha})`;
+  }
+
   const GOAL_PRESETS = {
     purple: { accent: '#a970ff', accent2: '#ff4fa3', textColor: '#ffffff' },
     fire:   { accent: '#ff7a18', accent2: '#ff2d55', textColor: '#ffffff' },
@@ -355,6 +377,8 @@
     gAccent:     { key: 'accent', type: 'str' },
     gAccent2:    { key: 'accent2', type: 'str' },
     gText:       { key: 'textColor', type: 'str' },
+    gTrackBg:    { key: 'trackBg', type: 'color' },
+    gTrackBorder:{ key: 'trackBorder', type: 'bool' },
     gBarHeight:  { key: 'barHeight', type: 'num' },
     gRadius:     { key: 'radius', type: 'num' },
     gFontSize:   { key: 'fontSize', type: 'num' },
@@ -381,6 +405,7 @@
       if (!el) continue;
       if (f.type === 'bool') out[f.key] = el.checked;
       else if (f.type === 'num') out[f.key] = Number(el.value) || 0;
+      else if (f.type === 'color') out[f.key] = hexToRgba(el.value, 0.75);
       else out[f.key] = el.value;
     }
     return out;
@@ -393,6 +418,7 @@
       if (!el) continue;
       const v = cfg[f.key];
       if (f.type === 'bool') el.checked = Boolean(v);
+      else if (f.type === 'color') el.value = rgbaToHex(v);
       else el.value = v ?? '';
     }
     $('#gCustomWrap').style.display = (cfg.mode === 'custom') ? '' : 'none';
@@ -425,7 +451,8 @@
       if (cfg.showTarget !== false) parts.push(`<span class="gw-of">из ${money0(target)}</span>`);
     }
     if (cfg.showPercent !== false && cfg.labelMode !== 'money') {
-      parts.push(`<span class="gw-pct">${Math.round(pct)}%</span>`);
+      const done = current >= target;
+      parts.push(`<span class="gw-pct">${done ? '✓ цель' : `${Math.round(pct)}%`}</span>`);
     }
     const nums = $('#gwNums');
     nums.innerHTML = parts.join(' ');
@@ -434,6 +461,10 @@
     const track = $('#gwTrack');
     track.style.height = `${cfg.barHeight || 14}px`;
     track.style.borderRadius = `${cfg.radius ?? 999}px`;
+    track.style.background = cfg.trackBg || 'rgba(255,255,255,.13)';
+    track.style.boxShadow = cfg.trackBorder === false
+      ? 'none'
+      : `inset 0 0 0 1px ${cfg.trackBorderColor || 'rgba(255,255,255,.16)'}`;
 
     const fill = $('#gwFill');
     fill.style.background = `linear-gradient(90deg, ${cfg.accent}, ${cfg.accent2})`;
@@ -447,6 +478,7 @@
     set('#gwStripes', 'display', cfg.stripes ? 'block' : 'none');
     set('#gwGlow', 'display', cfg.glow === false ? 'none' : '');
     set('#gwGlow', 'background', `linear-gradient(90deg, ${cfg.accent}, ${cfg.accent2})`);
+    set('#gwGlow', 'width', `${pct}%`);
     set('#view-goal', 'fontSize', `${cfg.fontSize || 15}px`);
   }
 
