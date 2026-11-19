@@ -123,7 +123,7 @@ class Resolver {
     const needle = String(query || '').toLowerCase().replace(/[^\p{L}\p{N} ]/gu, ' ').trim();
     if (!needle) return null;
     const files = fs.readdirSync(folder, { recursive: true })
-      .filter((f) => AUDIO_EXT.includes(path.extname(String(f)).toLowerCase()))
+      .filter((f) => [...AUDIO_EXT, '.mp4', '.mkv', '.webm', '.mov', '.m4v'].includes(path.extname(String(f)).toLowerCase()))
       .map((f) => String(f));
     const words = needle.split(/\s+/).filter(Boolean);
     let best = null;
@@ -187,9 +187,13 @@ class Resolver {
       // текстовый поиск: сначала локальная папка, потом YouTube-поиск
       const local = this.searchLocal(raw);
       if (local && cfg.allowFiles) {
+        const isVideoFile = ['\.mp4', '\.mkv', '\.webm', '\.mov', '\.m4v']
+          .some((e) => local.toLowerCase().endsWith(e));
         return {
           ok: true, kind: 'file', url: local, playUrl: this.localPlayUrl(local),
+          streamUrl: this.localPlayUrl(local),
           title: path.basename(local), duration: null, source: 'local', isLocal: true,
+          hasVideo: isVideoFile, progressiveFound: isVideoFile,
         };
       }
       if (!cfg.allowYoutube) throw new Error('Нужна ссылка: текстовый поиск выключен');
@@ -203,6 +207,16 @@ class Resolver {
     }
 
     if (kind === 'youtube' && !cfg.allowYoutube) throw new Error('Ссылки YouTube выключены в настройках');
+
+    /**
+     * ВИДЕОКЛИПЫ YouTube (то, что нужно для клипов): по умолчанию играем через
+     * встройку YouTube — так же, как это делает Trula. Плюсы: любое качество
+     * (до 4K), не нужен yt-dlp, не нужен вход в Google, не мешает «я не робот».
+     * Поток через сервер оставляем как режим на случай, если встройка не грузится.
+     */
+    if (kind === 'youtube' && (cfg.videoMode ?? 'embed') !== 'stream') {
+      return this.viaEmbed(url, 'youtube', 'встройка YouTube — как в Trula');
+    }
     if (kind === 'soundcloud' && !cfg.allowSoundcloud) throw new Error('Ссылки SoundCloud выключены');
     if (kind === 'spotify' && cfg.allowSpotify === false) throw new Error('Spotify выключен в настройках');
     if (kind === 'yandex' && cfg.allowYandex === false) throw new Error('Яндекс.Музыка выключена в настройках');
@@ -330,6 +344,9 @@ class Resolver {
     const out = await this.runYtdlp(['--no-playlist', '--print', '%(webpage_url)s', `ytsearch1:${query}`]);
     const target = out.trim().split('\n')[0];
     if (!target) throw new Error('Ничего не найдено');
+    if ((this.state.config.tracks.videoMode ?? 'embed') !== 'stream') {
+      return this.viaEmbed(target, 'youtube', `найдено: ${target}`);
+    }
     return this.viaYtdlp(target, 'youtube');
   }
 
@@ -346,7 +363,10 @@ class Resolver {
 
     // 2) обход блокировок YouTube: пробуем несколько клиентов по очереди.
     //    tv/web_safari отдают больше форматов, чем стандартный web.
-    const clients = ['tv', 'web_safari', 'ios', 'android', 'web'];
+    // android_vr стоит первым не случайно: он отдаёт файл itag=18 —
+    // 360p, ВИДЕО и ЗВУК в одном mp4. Именно такой файл браузер OBS играет
+    // без ffmpeg. Остальные клиенты часто дают только раздельные дорожки.
+    const clients = ['android_vr', 'tv', 'web_safari', 'ios', 'android', 'web'];
     const isYoutube = args.some((a) => /youtu\.?be|youtube\.com/i.test(String(a)));
     if (!isYoutube) return run(parts[0], full, timeout);
 
@@ -406,6 +426,19 @@ class Resolver {
     // отдельная аудиодорожка — только как запасной вариант «только звук»
     const audioUrl = audioOnly?.url || null;
 
+    /**
+     * Почему может не быть картинки:
+     *  — у видео нет прогрессивного формата (только 1080p+ со звуком отдельно),
+     *    а склеить их без ffmpeg нельзя;
+     *  — формат найден, но браузер не умеет такой кодек (например AV1 или VP9 в старом OBS).
+     * Поэтому отдаём наружу поток для видео и отдельный аудиопоток — плеер сам решит,
+     * а в подсказке напишет, что именно случилось.
+     */
+    const videoOnly = formats
+      .filter((f) => hasVideo(f) && !hasAudio(f) && (f.height || 0) <= maxH)
+      .sort((a, b) => (b.height || 0) - (a.height || 0) || (b.tbr || 0) - (a.tbr || 0))[0];
+
+
     return {
       ok: true,
       kind,
@@ -416,7 +449,11 @@ class Resolver {
       thumb: info.thumbnail || null,
       streamUrl,
       audioUrl,
-      hasVideo: Boolean(progressive),
+      videoUrl: videoOnly?.url || null,
+      videoCodec: progressive?.vcodec || videoOnly?.vcodec || null,
+      videoHeight: progressive?.height || videoOnly?.height || null,
+      progressiveFound: Boolean(progressive),
+      hasVideo: Boolean(progressive) || Boolean(videoOnly),
       embedUrl: kind === 'youtube' ? this.youtubeEmbed(info.webpage_url || url) : null,
       source: kind,
       viaYtdlp: true,
@@ -425,7 +462,14 @@ class Resolver {
 
   youtubeEmbed(url) {
     const id = Resolver.youtubeId(url);
-    return id ? `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0` : null;
+    if (!id) return null;
+    // www.youtube.com (не nocookie): реже упирается в ограничения автозапуска,
+    // enablejsapi — чтобы плеер сообщал нам о конце трека
+    // controlspanel=0 — прячем кнопки и логотип YouTube, чтобы в эфире была
+    // чистая картинка (убирается и «More videos», и название канала).
+    return `https://www.youtube.com/embed/${id}`
+      + '?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1'
+      + '&controls=0&disablekb=1&iv_load_policy=3&fs=0';
   }
 
   async viaEmbed(url, kind, note) {
@@ -442,9 +486,20 @@ class Resolver {
           thumb = json.thumbnail_url || null;
         }
       } catch { /* ignore */ }
+      // длительность нужна, чтобы очередь шла дальше, если плеер не пришлёт событие
+      if (!duration) {
+        try {
+          await this.detectYtdlp();
+          if (this.ytdlp) {
+            const out = await this.runYtdlp(['--no-playlist', '--print', '%(duration)s', url], 20000);
+            duration = Number(String(out).trim()) || null;
+          }
+        } catch { /* без длительности тоже работает */ }
+      }
       return {
         ok: true, kind, url, title, duration, thumb,
         embedUrl: this.youtubeEmbed(url), source: 'youtube', note,
+        hasVideo: true, progressiveFound: true,  // встройка всегда с картинкой
       };
     }
     if (kind === 'soundcloud') {

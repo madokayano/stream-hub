@@ -86,6 +86,12 @@ const DEFAULT_CONFIG = {
     allowFiles: true,
     allowOther: true,
     maxVideoHeight: 720,
+    /**
+     * Как показывать видеоклипы YouTube:
+     *  'embed'  — встройка YouTube (как у Trula): лучшее качество, без yt-dlp и без входа
+     *  'stream' — поток через наш сервер: работает, даже если встройка не грузится
+     */
+    videoMode: 'embed',
   },
   /**
    * Клипы: только МУЗЫКАЛЬНЫЕ (видео/аудио из доната или ссылки).

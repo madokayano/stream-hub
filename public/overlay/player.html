@@ -12,19 +12,26 @@
   #host video, #host iframe { width: 100%; aspect-ratio: 16/9; border: 0; background: #000; border-radius: 8px; }
   /* по умолчанию плеер скрыт — работает только звук (для OBS-источника «без картинки») */
   #host iframe { opacity: 0.02; pointer-events: none; }
+  /* встройка YouTube в режиме видео — обычная видимая картинка */
+  body.show-video #host iframe { opacity: 1 !important; pointer-events: auto !important; }
   /* режим с картинкой: /overlay/player.html?video=1 */
   body.show-video { background: transparent; padding: 0; }
   body.show-video #host video,
   body.show-video #host iframe {
     opacity: 1; pointer-events: auto; border-radius: 0; aspect-ratio: 16/9;
-    width: 100%; height: 100%; object-fit: contain; background: #000;
+    width: 100%; height: 100%; object-fit: contain; background: #000; overflow: hidden;
   }
-  body.show-video #hint { display: none; }
+  body.show-video #hint {
+    position: absolute; left: 8px; top: 8px; z-index: 5;
+    padding: 5px 9px; border-radius: 7px;
+    background: rgba(10, 11, 16, .78); color: #cfd5ea; font-size: 11.5px;
+    opacity: 0; transition: opacity .25s; pointer-events: none;
+  }
   #hint { padding: 4px 8px; text-align: center; }
 </style>
 </head>
 <body>
-<div>
+<div style="position:relative;width:100%;height:100%">
   <div id="host"></div>
   <div id="hint">плеер-источник — добавьте как источник OBS с звуком, скройте из эфира</div>
 </div>
@@ -45,6 +52,7 @@
   const SHOW_VIDEO = new URLSearchParams(location.search).get('video') === '1';
   if (SHOW_VIDEO) document.body.classList.add('show-video');
   let current = null;
+  let splitEl = null;
   let element = null;
   let failsafe = null;
   let isYT = false;
@@ -85,20 +93,58 @@
     if (!track) return null;
     // Прямой поток играем ЧЕРЕЗ СЕРВЕР: googlevideo отдаёт 403, если запрос
     // пришёл из OBS/браузера (чужой Referer). Прокси решает эту проблему.
-    if (track.streamUrl) return { kind: 'media', url: `/api/tracks/${track.id}/stream` };
+    // Свой файл с диска: адрес уже локальный (/media/...), прокси не нужен —
+    // именно из-за лишнего прокси локальные треки падали с 502.
+    if (track.streamUrl && String(track.streamUrl).startsWith('/')) {
+      return { kind: 'media', url: track.streamUrl };
+    }
+    if (track.streamUrl) {
+      // Если у трека НЕТ прогрессивного формата (картинка+звук одним файлом),
+      // берём видеодорожку отдельно — иначе браузер играет только звук,
+      // и в OBS виден чёрный прямоугольник. Ровно эта жалоба и была.
+      const needSeparate = SHOW_VIDEO && track.videoUrl && track.progressiveFound === false;
+      if (needSeparate) return { kind: 'media', url: `/api/tracks/${track.id}/stream?part=video`, splitAudio: true };
+      return { kind: 'media', url: `/api/tracks/${track.id}/stream` };
+    }
+    if (track.videoUrl && SHOW_VIDEO) return { kind: 'media', url: `/api/tracks/${track.id}/stream?part=video`, splitAudio: true };
     if (track.embedUrl) return { kind: 'embed', url: track.embedUrl };
     if (track.url && /^https?:/.test(track.url)) return { kind: 'media', url: track.url };
     return null;
   }
 
+  /** Короткая плашка поверх видео — только в режиме ?video=1 */
+  function showHint(text) {
+    if (!SHOW_VIDEO) return;
+    const hint = document.getElementById('hint');
+    if (!hint) return;
+    hint.textContent = text;
+    hint.style.opacity = '1';
+    clearTimeout(showHint._t);
+    showHint._t = setTimeout(() => { hint.style.opacity = '0'; }, 6000);
+  }
+
   function cleanup() {
     clearTimeout(failsafe);
+    if (splitEl) { try { splitEl.pause?.(); splitEl.src = ''; splitEl.remove?.(); } catch {} splitEl = null; }
     if (element) {
       try { element.pause?.(); } catch {}
       element.remove?.();
       element = null;
     }
     host.innerHTML = '';
+  }
+
+  /**
+   * Страховка для встройки YouTube: если плеер не прислал «закончилось»
+   * (бывает при новых версиях API), считаем сами по длительности трека.
+   */
+  function armFailsafe(track) {
+    clearTimeout(failsafe);
+    const dur = Number(track.duration) || 0;
+    if (!dur) return;
+    failsafe = setTimeout(() => {
+      if (current?.id === track.id) ended(track.id);
+    }, (dur + 3) * 1000);
   }
 
   function ended(trackId) {
@@ -118,11 +164,11 @@
     }
     if (src.kind === 'embed') { playEmbed(track, src.url); return; }
     // медиа: видео с картинкой, если это клип или выбран режим ?video=1
-    return playMedia(track, src.url);
+    return playMedia(track, src.url, src.splitAudio);
   }
 
   /** Прямое медиа: video с картинкой (клипы, файлы, ?video=1) или audio (только звук). */
-  function playMedia(track, url) {
+  function playMedia(track, url, splitAudio = false) {
     cleanup();
     const wantVideo = SHOW_VIDEO || Boolean(track.asClip) || Boolean(track.isClip) || Boolean(track.hasVideo);
     const el = document.createElement(wantVideo ? 'video' : 'audio');
@@ -130,6 +176,11 @@
     el.autoplay = true;
     el.controls = SHOW_VIDEO;
     el.playsInline = true;
+    el.muted = false;
+    if (wantVideo) {
+      el.setAttribute('playsinline', '');
+      el.setAttribute('webkit-playsinline', '');
+    }
     el.onended = () => ended(track.id);
     el.onerror = () => {
       // если это был embed-подобный адрес — попробуем iframe
@@ -138,6 +189,35 @@
       setTimeout(() => ended(track.id), 4000);
     };
     host.appendChild(el);
+    // Говорим прямо, что происходит — чтобы не гадать по чёрному экрану
+    if (wantVideo) {
+      el.onloadedmetadata = () => {
+        const hasPic = (el.videoWidth || 0) > 0;
+        showHint(hasPic
+          ? `${track.videoHeight ? track.videoHeight + 'p · ' : ''}${track.videoCodec || 'видео'} · картинка есть`
+          : 'В этом потоке нет картинки — играет только звук');
+        if (!hasPic) el.style.background = 'transparent';
+      };
+    }
+    // Видеодорожка без звука: подключаем аудио отдельным тегом.
+    // Зритель слышит трек и видит картинку — как и просили.
+    if (splitAudio && track.audioUrl) {
+      const au = document.createElement('audio');
+      au.src = `/api/tracks/${track.id}/stream?part=audio`;
+      au.autoplay = true;
+      au.volume = 1;
+      au.style.display = 'none';
+      au.onended = () => ended(track.id);
+      host.appendChild(au);
+      splitEl = au;
+      const sync = () => {
+        if (!splitEl || !element) return;
+        if (Math.abs((splitEl.currentTime || 0) - (element.currentTime || 0)) > 0.4) {
+          try { splitEl.currentTime = element.currentTime || 0; } catch {}
+        }
+      };
+      element.addEventListener('timeupdate', sync);
+    }
     element = el;
     isYT = false;
     const p2 = el.play?.();
@@ -151,11 +231,13 @@
     const url = embedUrl || track.embedUrl;
     isYT = /youtube|youtu\.be/.test(url);
     iframe.src = isYT ? `${url.replace('autoplay=1', 'autoplay=1&enablejsapi=1')}&origin=${location.origin}` : url;
-    iframe.allow = 'autoplay; encrypted-media';
+    iframe.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen';
+    iframe.setAttribute('referrerpolicy', 'origin');
     iframe.setAttribute('allowfullscreen', 'true');
     host.appendChild(iframe);
     element = iframe;
 
+    armFailsafe(track);
     if (isYT) {
       // слушаем события YouTube IFrame API
       window.onmessage = (e) => {
@@ -166,6 +248,8 @@
       };
       const send = () => {
         try {
+          // подписываемся на события: без этого YouTube не шлёт «трек закончился»,
+          // и очередь вставала намертво (трек играл вечно)
           iframe.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1 }), '*');
           iframe.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*');
         } catch {}

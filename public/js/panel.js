@@ -1049,7 +1049,13 @@
         { path: 'tracks.allowSpotify', label: 'Spotify (ищем на YouTube)', type: 'bool' },
         { path: 'tracks.allowYandex', label: 'Яндекс.Музыка (ищем на YouTube)', type: 'bool' },
         { path: 'tracks.allowVk', label: 'ВК Музыка (ищем на YouTube)', type: 'bool' },
-        { path: 'tracks.maxVideoHeight', label: 'Макс. качество видео, px', type: 'number', hint: '720 — хватает для стрима, меньше нагрузка' },
+        { path: 'tracks.videoMode', label: 'Как показывать клипы YouTube', type: 'select',
+          options: [
+            { value: 'embed', label: 'Встройка YouTube (как Trula) — лучшее качество' },
+            { value: 'stream', label: 'Поток через сервер (если встройка не грузится)' },
+          ],
+          hint: 'встройка: до 4K, не нужен yt-dlp и вход в Google. поток: 360p через наш сервер' },
+        { path: 'tracks.maxVideoHeight', label: 'Макс. качество видео, px', type: 'number', hint: '720 — хватает для стрима, меньше нагрузка. Не влияет на режим встройки' },
         { path: 'tracks.allowFiles', label: 'Файлы/локальная папка', type: 'bool' },
         { path: 'tracks.allowOther', label: 'Прочие (yt-dlp)', type: 'bool' },
         { path: 'tracks.localFolder', label: 'Локальная папка с музыкой', hint: 'C:\\Music' },
@@ -1094,6 +1100,13 @@
           const id = `f_${f.path.replace(/\./g, '_')}`;
           if (f.type === 'bool') {
             return `<label class="stoggle"><input type="checkbox" id="${id}" data-path="${f.path}" data-type="bool" ${value ? 'checked' : ''} /> ${esc(f.label)}</label>`;
+          }
+          if (f.type === 'select') {
+            const opts = (f.options || []).map((o) =>
+              `<option value="${esc(o.value)}" ${String(value) === String(o.value) ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+            return `<label class="sfield"><span class="lbl">${esc(f.label)}</span>
+              <select id="${id}" data-path="${f.path}" data-type="string">${opts}</select>
+              ${f.hint ? `<small>${esc(f.hint)}</small>` : ''}</label>`;
           }
           if (f.type === 'number') {
             return `<label class="sfield"><span class="lbl">${esc(f.label)}</span>

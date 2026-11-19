@@ -518,11 +518,44 @@ function createApp({ demo = false } = {}) {
    * с нашими заголовками, и картинка со звуком доходят до плеера.
    * Поддерживает Range — значит перемотка работает.
    */
+  /**
+   * Что нашли для этого трека: есть ли картинка, какое качество и кодек.
+   * Нужно, чтобы не угадывать, почему в OBS чёрный экран.
+   */
+  app.get('/api/tracks/:id/info', (req, res) => {
+    const track = player.current?.id === req.params.id
+      ? player.current
+      : player.queue.find((t) => t.id === req.params.id);
+    if (!track) return fail(res, new Error('Трек не найден'), 404);
+    const checks = {
+      прогрессивный_поток: Boolean(track.streamUrl),
+      отдельная_видеодорожка: Boolean(track.videoUrl),
+      звук_отдельно: Boolean(track.audioUrl),
+      кодек: track.videoCodec || '—',
+      высота: track.videoHeight ? `${track.videoHeight}p` : '—',
+      источник: track.providerLabel || track.source,
+      будет_картинка: Boolean(track.streamUrl) && track.progressiveFound !== false ? 'да' : 'нет',
+    };
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, track: { id: track.id, title: track.title }, checks });
+  });
+
   app.get('/api/tracks/:id/stream', async (req, res) => {
     const track = player.current?.id === req.params.id
       ? player.current
       : player.queue.find((t) => t.id === req.params.id);
-    const url = track?.streamUrl || track?.audioUrl;
+    // Свой файл с диска — отдаём напрямую, прокси ему не нужен
+    if (track?.streamUrl && String(track.streamUrl).startsWith('/')) {
+      return res.redirect(302, track.streamUrl);
+    }
+    // ?part=video — только видеодорожка (если у трека нет прогрессивного формата),
+    // ?part=audio — только звук. По умолчанию — прогрессивный поток (видео+звук).
+    const part = String(req.query.part || '').toLowerCase();
+    const url = part === 'video'
+      ? (track?.videoUrl || track?.streamUrl)
+      : part === 'audio'
+        ? (track?.audioUrl || track?.streamUrl)
+        : (track?.streamUrl || track?.audioUrl);
     if (!url) return fail(res, new Error('Нет прямого потока — нужен yt-dlp'), 404);
 
     try {
@@ -545,7 +578,11 @@ function createApp({ demo = false } = {}) {
       }
 
       res.status(upstream.status === 206 ? 206 : 200);
-      res.setHeader('Content-Type', track?.isAudioOnly ? 'audio/mp4' : (upstream.headers.get('content-type') || 'video/mp4'));
+      const upType = upstream.headers.get('content-type') || '';
+      const isMp4 = /mp4|m4s|webm/i.test(upType);
+      const fallback = part === 'video' ? 'video/mp4' : part === 'audio' ? 'audio/mp4' : 'video/mp4';
+      res.setHeader('Content-Type', upType && !/octet-stream/i.test(upType) ? upType : fallback);
+      if (isMp4) res.setHeader('Accept-Ranges', 'bytes');
       for (const h of ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
         const v = upstream.headers.get(h);
         if (v) res.setHeader(h, v);
