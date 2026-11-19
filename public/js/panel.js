@@ -215,7 +215,9 @@
     const thumb = $('#npThumb');
     if (cur) {
       $('#npTitle').textContent = cur.title || '—';
-      $('#npArtist').textContent = `${cur.artist || cur.source || ''} · заказал ${cur.requestedBy}${cur.via === 'donation' ? ' (донат)' : cur.via === 'points' ? ' (баллы)' : ''}`;
+      const viaLabel = { donation: 'донат', points: 'баллы', clip: 'клип', reward: 'баллы канала', manual: 'панель' }[cur.via] || cur.via || '';
+      const vidNote = cur.hasVideo || cur.asClip ? ' · 🎬 с видео' : ' · 🔊 только звук';
+      $('#npArtist').textContent = `${cur.providerLabel || cur.artist || cur.source || ''} · ${viaLabel}${vidNote} · заказал ${cur.requestedBy}`;
       if (cur.thumb) { thumb.style.backgroundImage = `url("${cur.thumb}")`; thumb.innerHTML = ''; }
       else { thumb.style.backgroundImage = ''; thumb.innerHTML = cur.isClip ? THUMB_ICON.clip : THUMB_ICON.track; }
       const el = Number(S.player.elapsed) || 0;
@@ -334,6 +336,173 @@
   }
 
   // ── донаты ───────────────────────────────────────────────────────────────
+  // ── журнал и диагностика ─────────────────────────────────────────────────
+  function initDiagnostics() {
+    if (!$('#btnLogDownload')) return;
+
+    const download = (name, text) => {
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    };
+
+    const refresh = async () => {
+      try {
+        const r = await SH.api('/api/logs?lines=400');
+        $('#logBox').textContent = r.lines || 'журнал пока пуст';
+        $('#logBox').scrollTop = $('#logBox').scrollHeight;
+        if ($('#logPath')) $('#logPath').textContent = r.file;
+      } catch (err) { $('#logBox').textContent = `не удалось прочитать журнал: ${err.message}`; }
+    };
+
+    $('#btnLogRefresh')?.addEventListener('click', refresh);
+
+    $('#btnLogDownload')?.addEventListener('click', async () => {
+      try {
+        const r = await SH.api('/api/logs?lines=5000');
+        download(`stream-hub-журнал-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.txt`, r.lines);
+        SH.toast('Журнал сохранён', 'ok');
+      } catch (err) { SH.toast(err.message, 'err'); }
+    });
+
+    $('#btnDiagDownload')?.addEventListener('click', async () => {
+      try {
+        const r = await SH.api('/api/diagnostics');
+        const d = r.diagnostics;
+        const lines = [
+          'Stream Hub — диагностика',
+          `версия        : ${d.версия}`,
+          `система       : ${d.система}`,
+          `время         : ${d.время}`,
+          `файлы данных  : ${d.файлы_данных}`,
+          '',
+          'ВОШЛИ В АККАУНТЫ',
+          ...Object.entries(d.входы).map(([k, v]) => `  ${k.padEnd(16)} ${v ? 'да' : 'нет'}`),
+          '',
+          'НАСТРОЙКИ',
+          `  музыка: YouTube ${d.настройки.платформы_музыки.youtube ? 'вкл' : 'выкл'}, `
+            + `Spotify ${d.настройки.платформы_музыки.spotify ? 'вкл' : 'выкл'}, `
+            + `Яндекс ${d.настройки.платформы_музыки.яндекс ? 'вкл' : 'выкл'}, `
+            + `ВК ${d.настройки.платформы_музыки.вк ? 'вкл' : 'выкл'}`,
+          `  награды Twitch: ${d.настройки.награды_twitch.включено ? 'вкл' : 'выкл'}, `
+            + `цена ${d.настройки.награды_twitch.цена}, создана: ${d.настройки.награды_twitch.награда_создана ? 'да' : 'нет'}`,
+          `  клипы Twitch  : ${d.настройки.клипы_twitch}`,
+          `  макс. качество: ${d.настройки.макс_качество}px`,
+          '',
+          'ОЧЕРЕДЬ',
+          `  играет: ${d.очередь.играет || '—'}`,
+          `  в очереди: ${d.очередь.всего}`,
+          '',
+          `ошибок в журнале: ${d.ошибки_в_журнале}`,
+        ];
+        download(`stream-hub-диагностика-${new Date().toISOString().slice(0, 10)}.txt`, lines.join('\n'));
+        SH.toast('Диагностика сохранена', 'ok');
+      } catch (err) { SH.toast(err.message, 'err'); }
+    });
+
+    refresh();
+  }
+
+  // ── награды Twitch (заказ за баллы канала) ───────────────────────────────
+  async function loadRewardStatus() {
+    try {
+      const st = await SH.api('/api/rewards/status');
+      const pill = $('#rewardState');
+      const cfg = S.config?.twitchRewards || {};
+      if ($('#rwTitle')) $('#rwTitle').value = cfg.rewardTitle || st.rewardTitle || 'Заказать трек';
+      if ($('#rwCost')) $('#rwCost').value = cfg.rewardCost ?? st.rewardCost ?? 1000;
+      if ($('#rwPoll')) $('#rwPoll').value = cfg.pollSeconds ?? st.pollSeconds ?? 12;
+      if ($('#rwEnabled')) $('#rwEnabled').checked = cfg.enabled !== false;
+
+      if (!st.twitchReady) {
+        pill.textContent = 'войдите в Twitch';
+        pill.classList.remove('ok');
+        return;
+      }
+
+      // спрашиваем Twitch, есть ли права на награды — без гаданий
+      try {
+        const chk = await SH.api('/api/rewards/check');
+        if (!chk.ok) {
+          pill.textContent = chk.reason === 'no_scope' ? 'нужен повторный вход в Twitch' : 'нет доступа к наградам';
+          pill.classList.remove('ok');
+          const out = $('#rewardOut');
+          if (out) out.textContent = chk.text;
+          return;
+        }
+      } catch { /* если проверка не удалась — не мешаем работе */ }
+
+      if (st.rewardId) {
+        pill.textContent = `награда активна: ${st.rewardTitle}`;
+        pill.classList.add('ok');
+      } else {
+        pill.textContent = 'награда ещё не создана';
+        pill.classList.remove('ok');
+      }
+    } catch { /* ignore */ }
+  }
+
+  function initRewards() {
+    if (!$('#btnCreateReward')) return;
+
+    const save = async () => {
+      try {
+        const patch = {
+          twitchRewards: {
+            enabled: $('#rwEnabled').checked,
+            rewardTitle: $('#rwTitle').value.trim() || 'Заказать трек',
+            rewardCost: Number($('#rwCost').value) || 1000,
+            pollSeconds: Math.max(5, Number($('#rwPoll').value) || 12),
+          },
+        };
+        await SH.api('/api/config', { method: 'PUT', body: patch });
+        await SH.api('/api/rewards/restart', { method: 'POST' });
+        SH.toast('Настройки награды сохранены', 'ok');
+        await loadState();
+        loadRewardStatus();
+      } catch (err) { SH.toast(err.message, 'err'); }
+    };
+
+    $('#btnSaveReward')?.addEventListener('click', save);
+
+    $('#btnCreateReward')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.textContent = 'Создаю…';
+      try {
+        // сначала сохраняем цену и название, потом создаём
+        await save();
+        const { reward } = await SH.api('/api/rewards/create', { method: 'POST' });
+        SH.toast(`Награда «${reward.title}» готова: ${reward.cost} баллов`, 'ok');
+        $('#rewardOut').textContent = `id ${reward.id} · ${reward.cost} баллов · ${reward.is_enabled ? 'включена' : 'выключена'}`;
+        await loadRewardStatus();
+      } catch (err) {
+        SH.toast(err.message, 'err');
+        $('#rewardOut').textContent = err.message;
+      } finally { btn.disabled = false; btn.textContent = 'Создать награду в Twitch'; }
+    });
+
+    $('#btnListRewards')?.addEventListener('click', async () => {
+      const host = $('#rewardList');
+      host.innerHTML = '<div class="empty small">запрашиваю…</div>';
+      try {
+        const { rewards } = await SH.api('/api/rewards');
+        host.innerHTML = rewards.length
+          ? rewards.map((r) => `
+            <div class="reward-item">
+              <span class="ri-cost">${r.cost}</span>
+              <span class="ri-name">${esc(r.title)}</span>
+              <span class="ri-state">${r.is_enabled ? 'включена' : 'выключена'} · ${r.is_user_input_required ? 'нужен текст' : 'без текста'}</span>
+            </div>`).join('')
+          : '<div class="empty small">наград нет — нажмите «Создать награду в Twitch»</div>';
+      } catch (err) { host.innerHTML = `<div class="empty small">${esc(err.message)}</div>`; }
+    });
+
+    loadRewardStatus();
+  }
+
   // ── полоска донатов ──────────────────────────────────────────────────────
   /** rgba(...) или #rrggbb → #rrggbb (для input[type=color]) */
   function rgbaToHex(v) {
@@ -854,6 +1023,8 @@
         { path: 'donations.donationAlerts.enabled', label: 'DonationAlerts включить', type: 'bool', hint: 'токен подставляется кнопкой «Войти» в блоке «Вход в аккаунты»' },
         { path: 'donations.donatePay.enabled', label: 'DonatePay включить', type: 'bool' },
         { path: 'donations.donateX.enabled', label: 'DonateX включить', type: 'bool' },
+        { path: 'donations.donateX.token', label: 'Токен DonateX', type: 'password',
+          hint: 'кабинет → Настройки → API и доступ → external token (бессрочный, без прав). Кнопка «Войти» попробует забрать его сама' },
         { path: 'donations.pollSeconds', label: 'Интервал опроса, с', type: 'number' },
         { path: 'donations.webhookSecret', label: 'Webhook secret', type: 'password', hint: 'POST /api/webhook/donation' },
       ],
@@ -875,6 +1046,10 @@
         { path: 'tracks.autoPlay', label: 'Автовоспроизведение', type: 'bool' },
         { path: 'tracks.allowYoutube', label: 'YouTube', type: 'bool' },
         { path: 'tracks.allowSoundcloud', label: 'SoundCloud', type: 'bool' },
+        { path: 'tracks.allowSpotify', label: 'Spotify (ищем на YouTube)', type: 'bool' },
+        { path: 'tracks.allowYandex', label: 'Яндекс.Музыка (ищем на YouTube)', type: 'bool' },
+        { path: 'tracks.allowVk', label: 'ВК Музыка (ищем на YouTube)', type: 'bool' },
+        { path: 'tracks.maxVideoHeight', label: 'Макс. качество видео, px', type: 'number', hint: '720 — хватает для стрима, меньше нагрузка' },
         { path: 'tracks.allowFiles', label: 'Файлы/локальная папка', type: 'bool' },
         { path: 'tracks.allowOther', label: 'Прочие (yt-dlp)', type: 'bool' },
         { path: 'tracks.localFolder', label: 'Локальная папка с музыкой', hint: 'C:\\Music' },
@@ -963,8 +1138,9 @@
   /** Вход в Twitch: два аккаунта (канал и бот), без Client ID. Показывается всегда. */
   // ── Вход в аккаунты: кнопки вместо токенов ───────────────────────────────
   const ACCOUNTS = [
-    { key: 'twitch', name: 'Twitch', hint: 'чат, команды, клипы', color: 'twitch' },
+    { key: 'twitch', name: 'Twitch', hint: 'чат, команды, награды за баллы', color: 'twitch' },
     { key: 'youtube', name: 'YouTube', hint: 'чат и Super Chat', color: 'youtube' },
+    { key: 'yandex', name: 'Яндекс.Музыка', hint: 'треки напрямую (нужен вход)', color: 'yandex' },
     { key: 'kick', name: 'Kick', hint: 'чат и команды', color: 'kick' },
     { key: 'vkplay', name: 'VK Play Live', hint: 'чат (ссылка на канал)', color: 'vkplay' },
     { key: 'donationalerts', name: 'DonationAlerts', hint: 'донаты', color: 'money' },
@@ -983,6 +1159,9 @@
     if (key === 'youtube') {
       return { on: Boolean(S.adapters.youtube?.connected), who: cfg.youtube?.liveId || '' };
     }
+    if (key === 'yandex') {
+      return { on: Boolean(cfg.yandex?.cookie), who: cfg.yandex?.login || '' };
+    }
     if (key === 'kick') {
       return { on: Boolean(S.adapters.kick?.connected), who: cfg.kick?.channel || '' };
     }
@@ -991,7 +1170,7 @@
     }
     const d = cfg.donations || {};
     if (key === 'donationalerts') return { on: Boolean(d.donationAlerts?.enabled), who: '' };
-    if (key === 'donatex') return { on: Boolean(d.donateX?.enabled), who: '' };
+    if (key === 'donatex') return { on: Boolean(d.donateX?.enabled && d.donateX?.token), who: '' };
     if (key === 'donatepay') return { on: Boolean(d.donatePay?.enabled), who: '' };
     return { on: false, who: '' };
   }
@@ -1314,6 +1493,8 @@
   paintIcons();
   initNav();
   initChat();
+  initDiagnostics();
+  initRewards();
   initGoal();
   initPlayerCopy();
   initYtdlp();

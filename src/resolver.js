@@ -94,8 +94,14 @@ class Resolver {
   classify(url) {
     if (!url) return 'text';
     if (Resolver.isAudioFile(url)) return 'file';
-    if (Resolver.youtubeId(url)) return 'youtube';
+
+    // — стриминговые сервисы —
+    if (Resolver.youtubeId(url) || /music\.youtube\.com/i.test(url)) return 'youtube';
     if (/soundcloud\.com/i.test(url)) return 'soundcloud';
+    if (/open\.spotify\.com|spotify\.link/i.test(url)) return 'spotify';
+    if (/music\.yandex\.(ru|com)|yandex\.ru\/music/i.test(url)) return 'yandex';
+    if (/vk\.(com|ru)\/.*(audio|music)|vkmusic|music\.vk\.com/i.test(url)) return 'vk';
+    if (/deezer\.com|music\.apple\.com|tidal\.com/i.test(url)) return 'other';
     if (/^(?!https?:)/i.test(url)) return 'file';
     return 'other';
   }
@@ -134,6 +140,41 @@ class Resolver {
    * Главный вход. query — ссылка или текстовый поиск.
    * Возвращает {ok, kind, url, title, duration, thumb, streamUrl, embedUrl, source, note}
    */
+  /**
+   * yt-dlp требует cookies, иначе YouTube отвечает
+   * «Sign in to confirm you're not a bot» и видео не играет.
+   * Cookies берём из окна входа в YouTube (кнопка «Войти») и пишем в файл
+   * в формате Netscape, который понимает yt-dlp.
+   */
+  cookiesFile(provider = 'youtube') {
+    const raw = String(
+      provider === 'yandex'
+        ? (this.state.config.yandex?.cookie || '')
+        : (this.state.config.youtube?.cookie || ''),
+    ).trim();
+    if (!raw) return null;
+    const domains = provider === 'yandex'
+      ? ['.yandex.ru', '.yandex.com', '.music.yandex.ru']
+      : ['.youtube.com', '.google.com'];
+    const fileName = provider === 'yandex' ? 'yandex-cookies.txt' : 'yt-cookies.txt';
+    try {
+      const { DATA_DIR } = require('./state');
+      const file = path.join(DATA_DIR, fileName);
+      const lines = ['# Netscape HTTP Cookie File', '# создано Stream Hub'];
+      for (const part of raw.split(';')) {
+        const idx = part.indexOf('=');
+        if (idx < 0) continue;
+        const name = part.slice(0, idx).trim();
+        const value = part.slice(idx + 1).trim();
+        if (!name) continue;
+        lines.push(['.youtube.com', 'TRUE', '/', 'TRUE', '1893456000', name, value].join('	'));
+        lines.push(['.google.com', 'TRUE', '/', 'TRUE', '1893456000', name, value].join('	'));
+      }
+      fs.writeFileSync(file, lines.join('\n'));
+      return file;
+    } catch { return null; }
+  }
+
   async resolve(query) {
     const cfg = this.state.config.tracks;
     const raw = String(query || '').trim();
@@ -155,8 +196,17 @@ class Resolver {
       return this.resolveYouTubeSearch(raw);
     }
 
+    // Spotify / Яндекс.Музыка / ВК Музыка: прямого потока у них нет,
+    // поэтому достаём «исполнитель — название» и ищем этот трек на YouTube.
+    if (kind === 'spotify' || kind === 'yandex' || kind === 'vk') {
+      return this.viaMusicService(url, kind);
+    }
+
     if (kind === 'youtube' && !cfg.allowYoutube) throw new Error('Ссылки YouTube выключены в настройках');
     if (kind === 'soundcloud' && !cfg.allowSoundcloud) throw new Error('Ссылки SoundCloud выключены');
+    if (kind === 'spotify' && cfg.allowSpotify === false) throw new Error('Spotify выключен в настройках');
+    if (kind === 'yandex' && cfg.allowYandex === false) throw new Error('Яндекс.Музыка выключена в настройках');
+    if (kind === 'vk' && cfg.allowVk === false) throw new Error('ВК Музыка выключена в настройках');
     if (kind === 'file' && !cfg.allowFiles) throw new Error('Файлы выключены');
     if (kind === 'other' && !cfg.allowOther) throw new Error('Прочие источники выключены');
 
@@ -183,6 +233,97 @@ class Resolver {
     return this.viaEmbed(url, kind);
   }
 
+  /**
+   * Spotify / Яндекс.Музыка / ВК Музыка.
+   * Прямого аудио-потока эти сервисы не отдают (закрытый DRM), поэтому:
+   *  1) читаем страницу трека и забираем title/og:title
+   *  2) ищем это название на YouTube через yt-dlp
+   *  3) играем найденное (видео или звук — по режиму плеера)
+   */
+  async viaMusicService(url, kind) {
+    let meta = { title: null, artist: null };
+
+    // Spotify отдаёт точные данные через oEmbed — без токена и без VPN
+    if (kind === 'spotify') {
+      try {
+        const r = await fetch(`https://open.spotify.com/oembed?url=${encodeURIComponent(url)}`);
+        if (r.ok) {
+          const j = await r.json();
+          // title выглядит как «Трек - song by Исполнитель»
+          const t = String(j.title || '');
+          const m = t.match(/^(.*?)\s*[-–]\s*song (?:and lyrics )?by\s*(.+)$/i);
+          if (m) { meta.title = m[1].trim(); meta.artist = m[2].trim(); }
+          else if (t) meta.title = t;
+          if (!meta.artist && j.author_name) meta.artist = j.author_name;
+        }
+      } catch { /* ниже есть запасной путь */ }
+    }
+
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36' },
+        redirect: 'follow',
+      });
+      const html = await res.text();
+
+      // og:title — самый надёжный источник названия
+      const og = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)
+        || html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i);
+      meta.title = og ? og[1] : null;
+
+      const ogDesc = html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i);
+      if (ogDesc) meta.artist = ogDesc[1].split(/[·•|]/)[0].trim();
+
+      // у Spotify в title обычно «Трек - song by Исполнитель»
+      if (meta.title) {
+        const m = meta.title.match(/^(.*?)\s*[-–]\s*song (?:and lyrics )?by\s*(.+)$/i);
+        if (m) { meta.title = m[1].trim(); meta.artist = m[2].trim(); }
+      }
+    } catch { /* страница могла не открыться — идём по имени из ссылки */ }
+
+    if (!meta.title) {
+      // запасной вариант: имя из адреса
+      const slug = decodeURIComponent(url.split('/').filter(Boolean).pop() || '')
+        .replace(/[-_+]/g, ' ').replace(/\?.*$/, '').trim();
+      meta.title = slug || null;
+    }
+    if (!meta.title) throw new Error('Не удалось узнать название трека по ссылке');
+
+    await this.detectYtdlp();
+    if (!this.ytdlp) {
+      throw new Error(`Это ${Resolver.serviceName(kind)}: нужен yt-dlp. Нажмите «Скачать yt-dlp» на вкладке «Треки»`);
+    }
+
+    // Яндекс.Музыку yt-dlp умеет читать напрямую (yandexmusic:track).
+    // Для этого нужен вход в аккаунт — значит нужны cookies Яндекса.
+    if (kind === 'yandex') {
+      try {
+        const direct = await this.viaYtdlp(url, 'yandex');
+        return { ...direct, source: 'yandex', note: 'играет напрямую из Яндекс.Музыки' };
+      } catch (err) {
+        this.logger.warn(`[tracks] Яндекс.Музыка напрямую не вышла: ${err.message} — ищу на YouTube`);
+      }
+    }
+
+    const query = [meta.artist, meta.title].filter(Boolean).join(' ');
+    try {
+      const found = await this.resolveYouTubeSearch(query);
+      return {
+        ...found,
+        title: meta.title || found.title,
+        artist: meta.artist || found.artist,
+        source: kind,
+        note: `найдено на YouTube по запросу «${query}»`,
+      };
+    } catch (err) {
+      throw new Error(`Не нашли «${query}» на YouTube: ${err.message}`);
+    }
+  }
+
+  static serviceName(kind) {
+    return { spotify: 'Spotify', yandex: 'Яндекс.Музыка', vk: 'ВК Музыка' }[kind] || kind;
+  }
+
   async resolveYouTubeSearch(query) {
     await this.detectYtdlp();
     if (!this.ytdlp) throw new Error('Для поиска по названию нужен yt-dlp');
@@ -195,7 +336,34 @@ class Resolver {
   async runYtdlp(args, timeout) {
     if (!this.ytdlp) throw new Error('yt-dlp не установлен');
     const parts = this.ytdlp.split(' ');
-    return run(parts[0], [...parts.slice(1), ...args], timeout);
+
+    // 1) cookies из окна входа в YouTube — обходят «подтвердите, что вы не робот»
+    let full = [...parts.slice(1), ...args];
+    // свои cookies для Яндекса, свои — для YouTube
+    const isYandexUrl = args.some((a) => /yandex/i.test(String(a)));
+    const cookies = this.cookiesFile(isYandexUrl ? 'yandex' : 'youtube');
+    if (cookies) full = [...full, '--cookies', cookies];
+
+    // 2) обход блокировок YouTube: пробуем несколько клиентов по очереди.
+    //    tv/web_safari отдают больше форматов, чем стандартный web.
+    const clients = ['tv', 'web_safari', 'ios', 'android', 'web'];
+    const isYoutube = args.some((a) => /youtu\.?be|youtube\.com/i.test(String(a)));
+    if (!isYoutube) return run(parts[0], full, timeout);
+
+    let lastErr = null;
+    for (const client of clients) {
+      const withClient = [...full, '--extractor-args', `youtube:player_client=${client}`];
+      try {
+        const out = await run(parts[0], withClient, timeout);
+        if (out && out.trim()) return out;
+      } catch (err) {
+        lastErr = err;
+        const msg = String(err.message || '');
+        // «не робот» и «форматы недоступны» — пробуем следующего клиента
+        if (!/not a bot|Sign in|403|429|no formats|Unable to extract/i.test(msg)) throw err;
+      }
+    }
+    throw lastErr || new Error('YouTube не отдал данные');
   }
 
   async viaYtdlp(url, kind) {
@@ -210,9 +378,33 @@ class Resolver {
     if (maxDur && duration && duration > maxDur) {
       throw new Error(`Трек длиннее лимита (${Math.round(duration / 60)} мин > ${Math.round(maxDur / 60)} мин)`);
     }
-    const streamUrl = info.url || (info.formats || [])
-      .filter((f) => f.acodec && f.acodec !== 'none' && f.url)
-      .sort((a, b) => (b.abr || 0) - (a.abr || 0))[0]?.url || null;
+    /**
+     * ВАЖНО: раньше здесь брался ПОТОК ТОЛЬКО СО ЗВУКОМ (фильтр по acodec).
+     * Из-за этого в OBS и браузере появлялся плеер, но картинки не было —
+     * <video> играл m4a/webm без видеодорожки.
+     *
+     * Теперь сначала ищем «прогрессивный» формат: видео + звук в одном файле.
+     * Если такого нет (YouTube часто отдаёт их раздельно) — берём видео
+     * и отдельно звук нельзя склеить без ffmpeg, поэтому падаем в embed-плеер,
+     * чтобы картинка всё равно была.
+     */
+    const formats = (info.formats || []).filter((f) => f && f.url);
+    const hasVideo = (f) => f.vcodec && f.vcodec !== 'none';
+    const hasAudio = (f) => f.acodec && f.acodec !== 'none';
+    const maxH = Number(process.env.STREAMHUB_MAX_H || this.state.config.tracks?.maxVideoHeight || 720);
+
+    const progressive = formats
+      .filter((f) => hasVideo(f) && hasAudio(f) && (f.height || 0) <= maxH)
+      .sort((a, b) => (b.height || 0) - (a.height || 0) || (b.tbr || 0) - (a.tbr || 0))[0];
+
+    const audioOnly = formats
+      .filter((f) => hasAudio(f) && !hasVideo(f))
+      .sort((a, b) => (b.abr || 0) - (a.abr || 0))[0];
+
+    // прогрессивный формат = и картинка, и звук
+    const streamUrl = progressive?.url || info.url || null;
+    // отдельная аудиодорожка — только как запасной вариант «только звук»
+    const audioUrl = audioOnly?.url || null;
 
     return {
       ok: true,
@@ -223,6 +415,8 @@ class Resolver {
       duration,
       thumb: info.thumbnail || null,
       streamUrl,
+      audioUrl,
+      hasVideo: Boolean(progressive),
       embedUrl: kind === 'youtube' ? this.youtubeEmbed(info.webpage_url || url) : null,
       source: kind,
       viaYtdlp: true,

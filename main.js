@@ -122,6 +122,49 @@ const LOGIN_TARGETS = {
       return { cookie: cookieStr, extra: { authorization: `SAPISIDHASH ${ts}_${hash}` } };
     },
   },
+  yandex: {
+    url: 'https://passport.yandex.ru/auth?retpath=https%3A%2F%2Fmusic.yandex.ru',
+    done: /music\.yandex\.(ru|com)/,
+    grab: async (ses) => {
+      const cookies = await ses.cookies.get({ domain: '.yandex.ru' });
+      if (!cookies.length) return null;
+      // нужны сессионные cookie Яндекса
+      const need = ['Session_id', 'sessionid2', 'yandex_login'];
+      const picked = cookies.filter((c) => need.includes(c.name) || /^(Session_id|sessionid)/i.test(c.name));
+      if (!picked.some((c) => /session/i.test(c.name))) return null;
+      const cookieStr = picked.map((c) => `${c.name}=${c.value}`).join('; ');
+      const login = picked.find((c) => c.name === 'yandex_login')?.value || '';
+      return { cookie: cookieStr, login };
+    },
+  },
+  donatex: {
+    // External token лежит в кабинете: Настройки → API и доступ.
+    // Открываем сразу эту страницу и забираем токен из localStorage/страницы.
+    url: 'https://donatex.gg/dashboard/settings/api',
+    done: /donatex\.gg\/dashboard/,
+    grab: async (ses) => {
+      const cookies = await ses.cookies.get({ domain: '.donatex.gg' });
+      const jar = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+      if (!jar) return null;
+      // 1. пробуем найти токен прямо в localStorage кабинета
+      try {
+        const ls = await ses.executeJavaScript('JSON.stringify(Object.entries(localStorage).filter(([k,v]) => /token|api|external/i.test(k) || /^ey[A-Za-z0-9._-]{20,}$/.test(String(v))))');
+        const pairs = JSON.parse(ls || '[]');
+        const found = pairs.map(([, v]) => String(v)).find((v) => /^[\w.~-]{24,}$/.test(v) && !/^\{/.test(v));
+        if (found) return { token: found, source: 'кабинет (localStorage)' };
+      } catch { /* переходим ко второму способу */ }
+      // 2. пробуем запросить токен у самого кабинета
+      try {
+        for (const path of ['/api/v1/user/external-token', '/api/v1/user/api-token']) {
+          const r = await ses.executeJavaScript(`fetch('https://donatex.gg${path}', {credentials:'include'}).then(r => r.ok ? r.text() : '').catch(() => '')`);
+          const m = String(r || '').match(/[A-Za-z0-9._~-]{24,}/);
+          if (m) return { token: m[0], source: 'кабинет (запрос токена)' };
+        }
+      } catch { /* ниже — fallback */ }
+      // 3. ничего не вышло — просим вставить руками
+      return null;
+    },
+  },
   donationalerts: {
     url: 'https://www.donationalerts.com/dashboard',
     done: /donationalerts\.com\/(?:dashboard|$)/,

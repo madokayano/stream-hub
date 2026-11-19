@@ -204,6 +204,31 @@ class DonationHub {
     }
   }
 
+  /**
+   * Проверка external token DonateX.
+   * Токен бессрочный, без scopes: кабинет → Настройки → API и доступ.
+   * Проверяем настоящим запросом профиля — сразу видно, живой ли токен
+   * и на какой канал он выписан.
+   */
+  async checkDonateX(token) {
+    const t = String(token || this.cfg().donateX?.token || '').trim();
+    if (!t) throw new Error('Токен DonateX не указан');
+    // токен состоит только из латиницы/цифр — кириллица = вставили не то (например, описание)
+    if (!/^[A-Za-z0-9._~+/=-]+$/.test(t)) {
+      throw new Error('В токене недопустимые символы. Скопируйте токен заново из кабинета (Настройки → API и доступ) — это длинная строка из латиницы и цифр');
+    }
+    const base = this.cfg().donateX?.baseUrl || 'https://donatex.gg/api';
+    const res = await fetch(`${base}/v1/user/me`, {
+      headers: { Authorization: `Bearer ${t}`, Accept: 'application/json' },
+    });
+    if (res.status === 401) throw new Error('Токен DonateX не принят (401). Скопируйте его заново: кабинет → Настройки → API и доступ');
+    if (res.status === 403) throw new Error('У токена нет прав (403). Возьмите external token, он работает без прав');
+    if (!res.ok) throw new Error(`DonateX ответил ${res.status}`);
+    const me = await res.json().catch(() => ({}));
+    const name = me.username || me.name || me.displayName || me.channelName || me.login || '';
+    return { ok: true, name, raw: me };
+  }
+
   // ── DonateX (realtime SignalR-хаб) ────────────────────────────────────────
   /**
    * Донаты DonateX приходят через публичный SignalR-хаб
@@ -211,6 +236,13 @@ class DonationHub {
    * (Настройки → API и доступ). Дедупликация по id: один донат может прийти
    * и как DonationCreated, и как DonationRerun (повтор/одобрение модерации).
    */
+  /** Применить новые токены без перезапуска программы */
+  async restart() {
+    try { await this.dx?.stop?.(); } catch { /* старый хаб мог уже упасть */ }
+    this.dx = null;
+    await this.start();
+  }
+
   async startDonateX() {
     const cfg = this.cfg().donateX || {};
     const token = String(cfg.token || '').trim();

@@ -49,11 +49,20 @@ class CommandEngine {
     const text = String(msg.text || '').trim();
     if (!text) return;
 
-    // ссылка на клип в чате — по правилам модерации (только моды/владелец)
-    if (this.state.config.clips.fromDonation && (msg.isMod || msg.isOwner)) {
-      const found = ClipService.parse(text);
-      if (found) {
-        await this.clips.handleText({ user: msg.user, platform: msg.platform, text, source: 'chat' });
+    // Твич-клипы больше не создаются.
+    // Если в чат кинули ссылку на МУЗЫКУ (YouTube/Spotify/Яндекс/ВК) — это заказ трека.
+    const musicLink = (msg.text || '').match(/https?:\/\/\S+/);
+    if (musicLink && this.state.config.musicClips?.fromLink && (msg.isMod || msg.isOwner)) {
+      const link = musicLink[0];
+      if (/youtu|spotify|yandex|vk\.(com|ru)|soundcloud/i.test(link)) {
+        await this.orderTrack({
+          user: msg.platform + ':' + msg.user,
+          displayUser: msg.user,
+          platform: msg.platform,
+          query: link,
+          payPoints: false,
+          free: true,
+        });
         return;
       }
     }
@@ -113,7 +122,28 @@ class CommandEngine {
       }
 
       if (cmd === c.commandClip.toLowerCase()) {
-        return await this.orderClip({ user: msg.user, platform: msg.platform, payPoints: true });
+        // Клипы Twitch отключены. Команда работает как «заказать музыкальный клип»
+        // — то же самое, что !sr, но трек играет с картинкой.
+        if (!arg) return this.reply(`@${msg.user}, формат: ${c.commandClip} <ссылка на клип или трек>`, msg.platform);
+        const free = Boolean(msg.isOwner || msg.isMod);
+        if (!free && !c.enabled) {
+          return this.reply(`@${msg.user}, баллы выключены — клип можно заказать только за донат`, msg.platform);
+        }
+        if (!free) {
+          const balance = this.state.getPoints(msg.platform, msg.user);
+          if (balance < c.clipPrice) {
+            return this.reply(`@${msg.user}, нужно ${c.clipPrice} ${c.currencyName}, у тебя ${balance}`, msg.platform);
+          }
+        }
+        return await this.orderTrack({
+          user: msg.platform + ':' + msg.user,
+          displayUser: msg.user,
+          platform: msg.platform,
+          query: arg,
+          payPoints: !free,
+          free,
+          asClip: true,
+        });
       }
 
       if (cmd === c.commandSkip.toLowerCase()) {
@@ -128,8 +158,8 @@ class CommandEngine {
   }
 
   /** Заказ трека за баллы (или бесплатно для модератора) */
-  async orderTrack({ displayUser, platform, query, payPoints, free = false }) {
-    const price = this.cfg.trackPrice;
+  async orderTrack({ displayUser, platform, query, payPoints, free = false, asClip = false }) {
+    const price = asClip ? this.cfg.clipPrice : this.cfg.trackPrice;
     if (payPoints && !free) {
       const balance = this.state.getPoints(platform, displayUser);
       if (balance < price) throw new Error(`нужно ${price} ${this.cfg.currencyName} (у тебя ${balance})`);
@@ -137,7 +167,10 @@ class CommandEngine {
       this.bus.emitEvent('points', { platform, user: displayUser, points: balance - price, delta: -price });
     }
     const track = await this.player.request({
-      query, user: displayUser, platform, via: 'points', points: payPoints ? price : 0,
+      query, user: displayUser, platform,
+      via: asClip ? 'clip' : 'points',
+      points: payPoints ? price : 0,
+      asClip,
     });
     const left = Math.max(0, this.state.getPoints(platform, displayUser));
     const tail = free || !payPoints

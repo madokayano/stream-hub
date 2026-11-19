@@ -217,8 +217,124 @@ class TwitchAdapter {
       body: body ? JSON.stringify(body) : undefined,
     });
     const json = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(json.message || `Helix ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(json.message || `Helix ${res.status}`);
+      err.status = res.status;
+      // 401 — токен просрочен/неверный, 403 — у токена нет прав (награды!)
+      err.needsRelogin = res.status === 401 || res.status === 403;
+      throw err;
+    }
     return json;
+  }
+
+
+  // ── Награды за баллы канала (Channel Points) ─────────────────────────────
+  /**
+   * Создаёт (или находит) награду «Заказать трек» в канале.
+   * Зритель нажимает её в чате Twitch — и трек заказывается за баллы канала.
+   * Команды !sr при этом не нужны.
+   */
+  async ensureTrackReward({ title = 'Заказать трек', cost = 1000, prompt } = {}) {
+    const user = await this.resolveBroadcaster();
+    const list = await this.helix('channel_points/custom_rewards', {
+      query: { broadcaster_id: user.id },
+    });
+    const existing = (list.data || []).find((r) => r.title.toLowerCase() === String(title).toLowerCase());
+    if (existing) {
+      // обновим цену и текст, если изменились в настройках
+      if (Number(existing.cost) !== Number(cost)) {
+        await this.helix('channel_points/custom_rewards', {
+          method: 'PATCH',
+          query: { broadcaster_id: user.id, id: existing.id },
+          body: { cost: Number(cost), prompt: prompt || existing.prompt, is_enabled: true },
+        }).catch(() => null);
+      }
+      return existing;
+    }
+    const created = await this.helix('channel_points/custom_rewards', {
+      method: 'POST',
+      query: { broadcaster_id: user.id },
+      body: {
+        title: String(title).slice(0, 45),
+        cost: Math.max(1, Number(cost) || 1000),
+        prompt: prompt || 'Ссылка на трек (YouTube, Яндекс, Spotify, ВК) или название',
+        is_enabled: true,
+        is_user_input_required: true,
+        should_redemptions_skip_request_queue: true,
+      },
+    });
+    return created?.data?.[0] || null;
+  }
+
+  /** Список наград канала — для панели */
+  /**
+   * Проверка, что токен живой и у него есть права на награды.
+   * Возвращает понятный ответ вместо технической ошибки Helix.
+   */
+  async checkRewardsAccess() {
+    if (!this.accessToken) {
+      return { ok: false, reason: 'no_login', text: 'Не вошли в Twitch — нажмите «Войти» в Настройках' };
+    }
+    try {
+      await this.helix('users');
+    } catch (err) {
+      if (err.needsRelogin) {
+        return { ok: false, reason: 'bad_token', text: 'Токен Twitch не принят — войдите в Twitch заново' };
+      }
+      return { ok: false, reason: 'error', text: err.message };
+    }
+    try {
+      const list = await this.listRewards();
+      return { ok: true, rewards: list, text: `Права на награды есть. Наград в канале: ${list.length}` };
+    } catch (err) {
+      if (err.status === 403 || /scope|missing|permission/i.test(err.message)) {
+        return {
+          ok: false,
+          reason: 'no_scope',
+          text: 'У токена нет права «channel:read:redemptions». Войдите в Twitch заново — в 1.3.3 право запрашивается. Если не поможет, скачайте журнал.',
+        };
+      }
+      if (/affiliate|partner|not available/i.test(err.message)) {
+        return { ok: false, reason: 'not_affiliate', text: 'Twitch не даёт награды этому аккаунту — нужен статус аффилиата' };
+      }
+      return { ok: false, reason: 'error', text: err.message };
+    }
+  }
+
+  async listRewards() {
+    const user = await this.resolveBroadcaster();
+    const json = await this.helix('channel_points/custom_rewards', { query: { broadcaster_id: user.id } });
+    return json.data || [];
+  }
+
+  /**
+   * Забрать НЕВЫПОЛНЕННЫЕ награды (redemptions со статусом UNFULFILLED).
+   * Вызывается по таймеру: так работает заказ без команд и без вебхуков.
+   */
+  async pendingRedemptions(rewardId) {
+    const user = await this.resolveBroadcaster();
+    const json = await this.helix('channel_points/custom_rewards/redemptions', {
+      query: {
+        broadcaster_id: user.id,
+        reward_id: rewardId,
+        status: 'UNFULFILLED',
+        first: '20',
+      },
+    });
+    return json.data || [];
+  }
+
+  /** Отметить награду выполненной (или отменить и вернуть баллы) */
+  async fulfillRedemption(rewardId, redemptionId, { cancel = false } = {}) {
+    const user = await this.resolveBroadcaster();
+    try {
+      await this.helix('channel_points/custom_rewards/redemptions', {
+        method: 'PATCH',
+        query: { broadcaster_id: user.id, reward_id: rewardId, id: redemptionId },
+        body: { status: cancel ? 'CANCELED' : 'FULFILLED' },
+      });
+      return true;
+    } catch { return false; }
   }
 
   async resolveBroadcaster() {

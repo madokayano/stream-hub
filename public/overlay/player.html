@@ -83,8 +83,9 @@
   /** Какой URL проигрывать: клип, прямой поток или embed. */
   function srcOf(track) {
     if (!track) return null;
-    // клип/видео: если задан embedUrl — проигрываем его (даже если клип)
-    if (track.streamUrl) return { kind: 'media', url: track.streamUrl };
+    // Прямой поток играем ЧЕРЕЗ СЕРВЕР: googlevideo отдаёт 403, если запрос
+    // пришёл из OBS/браузера (чужой Referer). Прокси решает эту проблему.
+    if (track.streamUrl) return { kind: 'media', url: `/api/tracks/${track.id}/stream` };
     if (track.embedUrl) return { kind: 'embed', url: track.embedUrl };
     if (track.url && /^https?:/.test(track.url)) return { kind: 'media', url: track.url };
     return null;
@@ -123,7 +124,7 @@
   /** Прямое медиа: video с картинкой (клипы, файлы, ?video=1) или audio (только звук). */
   function playMedia(track, url) {
     cleanup();
-    const wantVideo = SHOW_VIDEO || Boolean(track.isClip) || /youtu\.be|youtube\.com\/watch|\/clip|clips\.twitch\.tv/.test(url || '');
+    const wantVideo = SHOW_VIDEO || Boolean(track.asClip) || Boolean(track.isClip) || Boolean(track.hasVideo);
     const el = document.createElement(wantVideo ? 'video' : 'audio');
     el.src = url;
     el.autoplay = true;

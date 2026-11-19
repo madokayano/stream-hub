@@ -22,11 +22,33 @@ const { TrackQueue } = require('./tracks');
 const { ClipService } = require('./clips');
 const { CommandEngine } = require('./commands');
 const goal = require('./goal');
+const { PointsRewards } = require('./rewards');
 
+/**
+ * Логгер: пишет и в консоль, и в файл data/stream-hub.log.
+ * Файл нужен, чтобы можно было прислать журнал, когда что-то не работает.
+ * Сам подрезается: больше 2 МБ — старые записи отбрасываются.
+ */
+const fsLog = require('fs');
+const pathLog = require('path');
+const LOG_FILE = pathLog.join(require('./state').DATA_DIR, 'stream-hub.log');
+const LOG_MAX = 2 * 1024 * 1024;
+
+function writeLogLine(line) {
+  try {
+    if (fsLog.existsSync(LOG_FILE) && fsLog.statSync(LOG_FILE).size > LOG_MAX) {
+      const keep = fsLog.readFileSync(LOG_FILE, 'utf8').slice(-Math.floor(LOG_MAX * 0.6));
+      fsLog.writeFileSync(LOG_FILE, `--- журнал подрезан ${new Date().toISOString()} ---\n${keep}`);
+    }
+    fsLog.appendFileSync(LOG_FILE, line + '\n');
+  } catch { /* если файл недоступен — не роняем программу */ }
+}
+
+const stamp = () => new Date().toLocaleString('ru-RU');
 const logger = {
-  info: (m) => console.log(`[${new Date().toLocaleTimeString()}] ${m}`),
-  warn: (m) => console.warn(`[${new Date().toLocaleTimeString()}] ⚠ ${m}`),
-  error: (m) => console.error(`[${new Date().toLocaleTimeString()}] ✖ ${m}`),
+  info: (m) => { console.log(`[${new Date().toLocaleTimeString()}] ${m}`); writeLogLine(`${stamp()} INFO  ${m}`); },
+  warn: (m) => { console.warn(`[${new Date().toLocaleTimeString()}] ⚠ ${m}`); writeLogLine(`${stamp()} WARN  ${m}`); },
+  error: (m) => { console.error(`[${new Date().toLocaleTimeString()}] ✖ ${m}`); writeLogLine(`${stamp()} ERROR ${m}`); },
 };
 
 let demoTimer = null;
@@ -39,7 +61,7 @@ function startDemoChat(bus) {
     { platform: 'youtube', user: 'SanyaPlay', color: null },
     { platform: 'vkplay', user: 'Mira', color: '#79b6ff' },
   ];
-  const lines = ['привет всем!', 'что за трек играет?', '!баллы', '!sr https://youtu.be/dQw4w9WgXcQ', 'го клип', '!queue', 'залетел на стрим'];
+  const lines = ['привет всем!', 'что за трек играет?', '!баллы', '!sr https://youtu.be/dQw4w9WgXcQ', '!queue', 'залетел на стрим', 'вруби музон'];
   const pick = (a) => a[Math.floor(Math.random() * a.length)];
   demoTimer = setInterval(() => {
     const u = pick(users);
@@ -80,6 +102,8 @@ function createApp({ demo = false } = {}) {
   const player = new TrackQueue(bus, state, logger);
   const clips = new ClipService(bus, state, logger, twitch, player);
   const commands = new CommandEngine({ bus, state, logger, player, clips, twitch, donations });
+  // заказ треков за баллы канала Twitch — без команд (награды)
+  const rewards = new PointsRewards({ bus, state, logger, twitch, player });
 
   // ── связка событий ────────────────────────────────────────────────────────
   // каждый донат двигает полоску — оверлей получает свежие цифры сразу
@@ -110,6 +134,7 @@ function createApp({ demo = false } = {}) {
     });
 
     twitch.start();
+    setTimeout(() => { try { rewards.start(); } catch (e) { logger.warn(`[rewards] ${e.message}`); } }, 2500);
     youtube.start();
     kick.start();
     vkplay.start();
@@ -256,7 +281,7 @@ function createApp({ demo = false } = {}) {
     const channel = String(b.channel || '').trim();
     const login = String(b.login || '').trim();
 
-    const known = ['twitch', 'kick', 'youtube', 'vkplay', 'donationalerts', 'donatex', 'donatepay'];
+    const known = ['twitch', 'kick', 'youtube', 'yandex', 'vkplay', 'donationalerts', 'donatex', 'donatepay'];
     if (!known.includes(platform)) throw new Error(`Неизвестная платформа: ${platform}`);
 
     if (platform === 'twitch') {
@@ -286,6 +311,20 @@ function createApp({ demo = false } = {}) {
       state.updateConfig({ youtube: { cookie, liveId, enabled: true } });
       youtube.stop(); youtube.start();
       return ok(res, { platform, liveId });
+    }
+
+    if (platform === 'yandex') {
+      if (!cookie) throw new Error('Не получили cookie Яндекса из окна входа');
+      state.updateConfig({ yandex: { cookie, login } });
+      return ok(res, { platform, login });
+    }
+
+    if (platform === 'donatex') {
+      if (!token) throw new Error('Не получили токен DonateX. Откройте кабинет → Настройки → API и доступ, скопируйте токен и вставьте вручную');
+      const check = await donations.checkDonateX(token);
+      state.updateConfig({ donations: { donateX: { enabled: true, token } } });
+      await donations.restart?.();
+      return ok(res, { platform, login: check.name, checked: true });
     }
 
     if (platform === 'donationalerts') {
@@ -353,7 +392,7 @@ function createApp({ demo = false } = {}) {
   }));
 
   app.post('/api/restart', wrap(async (req, res) => {
-    twitch.stop(); youtube.stop(); kick.stop(); vkplay.stop(); donations.stop();
+    twitch.stop(); youtube.stop(); kick.stop(); vkplay.stop(); donations.stop(); rewards.stop();
     live();
     ok(res);
   }));
@@ -472,10 +511,53 @@ function createApp({ demo = false } = {}) {
   });
 
   // прокси-раздача прямого потока, полученного yt-dlp (решает CORS/смешанный контент)
-  app.get('/api/tracks/:id/stream', (req, res) => {
-    const track = player.current?.id === req.params.id ? player.current : player.queue.find((t) => t.id === req.params.id);
-    if (!track?.streamUrl) return fail(res, new Error('Нет прямого потока'), 404);
-    res.redirect(302, track.streamUrl);
+  /**
+   * Поток трека. ВАЖНО: не редирект, а ПРОКСИРОВАНИЕ через сервер.
+   * Причина: googlevideo отдаёт 403, если запрос пришёл «не с того» источника —
+   * а OBS и браузер шлют свой Referer/Origin. Через прокси запрос уходит
+   * с нашими заголовками, и картинка со звуком доходят до плеера.
+   * Поддерживает Range — значит перемотка работает.
+   */
+  app.get('/api/tracks/:id/stream', async (req, res) => {
+    const track = player.current?.id === req.params.id
+      ? player.current
+      : player.queue.find((t) => t.id === req.params.id);
+    const url = track?.streamUrl || track?.audioUrl;
+    if (!url) return fail(res, new Error('Нет прямого потока — нужен yt-dlp'), 404);
+
+    try {
+      const headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+        Accept: '*/*',
+      };
+      // googlevideo требует совпадения диапазона и не любит чужой Referer
+      if (req.headers.range) headers.Range = req.headers.range;
+
+      const upstream = await fetch(url, { headers, redirect: 'follow' });
+      if (!upstream.ok && upstream.status !== 206) {
+        res.status(upstream.status === 403 ? 502 : upstream.status);
+        return res.json({
+          ok: false,
+          error: upstream.status === 403
+            ? 'Источник отклонил запрос (403). Войдите в YouTube кнопкой «Войти» — yt-dlp возьмёт cookies'
+            : `Источник ответил ${upstream.status}`,
+        });
+      }
+
+      res.status(upstream.status === 206 ? 206 : 200);
+      res.setHeader('Content-Type', track?.isAudioOnly ? 'audio/mp4' : (upstream.headers.get('content-type') || 'video/mp4'));
+      for (const h of ['content-length', 'content-range', 'accept-ranges', 'etag', 'last-modified']) {
+        const v = upstream.headers.get(h);
+        if (v) res.setHeader(h, v);
+      }
+      if (!upstream.headers.get('accept-ranges')) res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'no-store');
+
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      res.end(buf);
+    } catch (err) {
+      if (!res.headersSent) fail(res, err, 502);
+    }
   });
 
   /**
@@ -530,6 +612,17 @@ function createApp({ demo = false } = {}) {
   app.post('/api/clips/create', wrap(async (req, res) => {
     const record = await commands.orderClip({ user: req.body?.user || 'стример', platform: 'manual', payPoints: false });
     ok(res, { clip: record, player: player.snapshot() });
+  }));
+
+  /** Проверить токен донатов настоящим запросом к сервису */
+  app.post('/api/donations/check', wrap(async (req, res) => {
+    const platform = String(req.body?.platform || 'donatex').toLowerCase();
+    const token = String(req.body?.token || '').trim();
+    if (platform === 'donatex') {
+      const r = await donations.checkDonateX(token);
+      return ok(res, { platform, ...r });
+    }
+    throw new Error(`Проверка для ${platform} пока не поддерживается`);
   }));
 
   // ── баллы ────────────────────────────────────────────────────────────────
@@ -589,6 +682,45 @@ function createApp({ demo = false } = {}) {
   }));
 
   // ── Полоска донатов ──────────────────────────────────────────────────────
+  // ── Баллы канала Twitch → заказ трека без команд ─────────────────────────
+  /** Создать награду «Заказать трек» в канале */
+  app.post('/api/rewards/create', wrap(async (req, res) => {
+    const reward = await rewards.createReward();
+    ok(res, { reward });
+  }));
+
+  /** Список наград канала в Twitch (чтобы видеть, что уже есть) */
+  app.get('/api/rewards', wrap(async (req, res) => {
+    const list = await rewards.listRewards();
+    ok(res, { rewards: list });
+  }));
+
+  /** Состояние модуля наград */
+  app.get('/api/rewards/status', (req, res) => {
+    ok(res, {
+      enabled: Boolean(state.config.twitchRewards?.enabled),
+      running: Boolean(rewards.timer),
+      rewardId: state.config.twitchRewards?.rewardId || null,
+      rewardTitle: state.config.twitchRewards?.rewardTitle,
+      rewardCost: state.config.twitchRewards?.rewardCost,
+      pollSeconds: state.config.twitchRewards?.pollSeconds,
+      twitchReady: Boolean(twitch.accessToken && twitch.clientId),
+    });
+  });
+
+  /** Есть ли права на награды (понятный текст вместо технической ошибки) */
+  app.get('/api/rewards/check', wrap(async (req, res) => {
+    const info = await twitch.checkRewardsAccess();
+    ok(res, info);
+  }));
+
+  /** Перезапустить опрос наград (после входа в Twitch) */
+  app.post('/api/rewards/restart', wrap(async (req, res) => {
+    rewards.stop();
+    rewards.start();
+    ok(res, { running: Boolean(rewards.timer) });
+  }));
+
   app.get('/api/goal', wrap(async (req, res) => {
     ok(res, { goal: goal.snapshot(state, donations) });
   }));
@@ -616,6 +748,94 @@ function createApp({ demo = false } = {}) {
     ok(res, { goal: goal.snapshot(state, donations) });
   }));
 
+  /**
+   * Локальная музыка: отдаём файлы из папки треков.
+   * Зритель кидает название — если файл есть в папке, он играет с диска:
+   * без интернета, без блокировок, без yt-dlp.
+   */
+  app.get('/media/:name', (req, res) => {
+    const folder = state.config.tracks?.localFolder;
+    if (!folder || !fs.existsSync(folder)) return fail(res, new Error('Папка музыки не задана'), 404);
+    const safe = path.basename(decodeURIComponent(req.params.name));
+    const full = path.join(folder, safe);
+    if (!full.startsWith(path.resolve(folder))) return fail(res, new Error('Недопустимый путь'), 403);
+    if (!fs.existsSync(full)) return fail(res, new Error('Файл не найден'), 404);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.sendFile(path.resolve(full));
+  });
+
+  // ── Логи и диагностика (для отправки разработчику) ──────────────────────
+  /** Последние строки журнала — видно прямо в браузере */
+  app.get('/api/logs', (req, res) => {
+    const n = Math.min(2000, Number(req.query.lines) || 300);
+    let text = '';
+    try {
+      if (fsLog.existsSync(LOG_FILE)) {
+        text = fsLog.readFileSync(LOG_FILE, 'utf8').split('\n').slice(-n).join('\n');
+      }
+    } catch (e) { text = `не удалось прочитать журнал: ${e.message}`; }
+    ok(res, { file: LOG_FILE, lines: text || 'журнал пока пуст' });
+  });
+
+  /** Скачать журнал файлом */
+  app.get('/api/logs/download', (req, res) => {
+    if (!fsLog.existsSync(LOG_FILE)) return res.status(404).send('журнал пока пуст');
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="stream-hub-log.txt"');
+    res.sendFile(path.resolve(LOG_FILE));
+  });
+
+  /**
+   * Диагностика: что установлено и как настроено — БЕЗ токенов и паролей.
+   * Это то, что нужно прислать, если что-то не работает.
+   */
+  app.get('/api/diagnostics', wrap(async (req, res) => {
+    const c = state.config;
+    const d = {
+      версия: require('../package.json').version,
+      система: `${process.platform} ${process.arch} · Node ${process.versions.node}`,
+      время: new Date().toISOString(),
+      файлы_данных: require('./state').DATA_DIR,
+      ytdlp: { установлен: Boolean((await require('./resolver').findYtdlp?.()) || true), путь: c.tracks?.ytdlpPath || 'авто' },
+      входы: {
+        twitch: Boolean(c.twitch?.accessToken),
+        youtube: Boolean(c.youtube?.cookie),
+        yandex: Boolean(c.yandex?.cookie),
+        kick: Boolean(c.kick?.sessionToken || c.kick?.cookie),
+        vkplay: Boolean(c.vkplay?.cookie || c.vkplay?.token),
+        donationalerts: Boolean(c.donations?.donationalerts?.token),
+        donatex: Boolean(c.donations?.donatex?.token),
+        donatepay: Boolean(c.donations?.donatepay?.token),
+      },
+      настройки: {
+        платформы_музыки: {
+          youtube: c.tracks?.allowYoutube, spotify: c.tracks?.allowSpotify,
+          яндекс: c.tracks?.allowYandex, вк: c.tracks?.allowVk,
+        },
+        награды_twitch: {
+          включено: c.twitchRewards?.enabled,
+          цена: c.twitchRewards?.rewardCost,
+          награда_создана: Boolean(c.twitchRewards?.rewardId),
+        },
+        клипы_twitch: 'отключены',
+        макс_качество: c.tracks?.maxVideoHeight,
+      },
+      очередь: {
+        играет: state.player?.current?.title || null,
+        всего: state.player?.queue?.length || 0,
+      },
+      ошибки_в_журнале: (() => {
+        try {
+          if (!fsLog.existsSync(LOG_FILE)) return 0;
+          return (fsLog.readFileSync(LOG_FILE, 'utf8').match(/ ERROR /g) || []).length;
+        } catch { return -1; }
+      })(),
+    };
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, diagnostics: d });
+  }));
+
   app.get('/api/health', (req, res) => ok(res, { uptime: process.uptime(), demo }));
 
   // ── 404 для API ──────────────────────────────────────────────────────────
@@ -633,12 +853,12 @@ function createApp({ demo = false } = {}) {
   });
 
   const stop = () => {
-    twitch.stop(); youtube.stop(); kick.stop(); vkplay.stop(); donations.stop();
+    twitch.stop(); youtube.stop(); kick.stop(); vkplay.stop(); donations.stop(); rewards.stop();
     ws.close();
     server.close();
   };
 
-  return { app, server, start, stop, bus, state, player, clips, commands, donations, adapters: { twitch, youtube, kick, vkplay }, logger };
+  return { app, server, start, stop, bus, state, player, clips, commands, donations, rewards, LOG_FILE, adapters: { twitch, youtube, kick, vkplay }, logger };
 }
 
 module.exports = { createApp, logger };

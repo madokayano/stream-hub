@@ -64,7 +64,7 @@ class TrackQueue {
     this.bus.emitEvent('player', this.snapshot());
   }
 
-  async request({ query, user, platform, via = 'manual', points = 0 }) {
+  async request({ query, user, platform, via = 'manual', points = 0, asClip = false }) {
     const cfg = this.state.config.tracks;
     if (this.queue.length >= cfg.maxQueue) throw new Error(`Очередь заполнена (${cfg.maxQueue})`);
     const info = await this.resolver.resolve(query);
@@ -85,6 +85,13 @@ class TrackQueue {
       platform: platform || 'manual',
       via,
       price: points,
+      // музыкальный клип — трек заказан командой !clip: играем с картинкой
+      asClip: Boolean(asClip),
+      isClip: Boolean(asClip),
+      hasVideo: Boolean(info.hasVideo),
+      provider: info.source || info.kind || 'unknown',
+      providerLabel: { youtube: 'YouTube', yandex: 'Яндекс.Музыка', spotify: 'Spotify', vk: 'ВК Музыка', soundcloud: 'SoundCloud', local: 'свой файл', file: 'свой файл' }[info.source] || info.source || 'источник',
+      audioUrl: info.audioUrl || null,
       createdAt: Date.now(),
     };
     this.push(track);

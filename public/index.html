@@ -451,9 +451,39 @@
       <header class="view-head">
         <div>
           <h1>Баллы</h1>
-          <p class="muted">Начисление за сообщения · трата на треки и клипы</p>
+          <p class="muted">Баллы канала Twitch · начисление за сообщения · трата на треки</p>
+        </div>
+        <div class="head-tools">
+          <button class="btn" id="btnCreateReward">Создать награду в Twitch</button>
         </div>
       </header>
+
+      <!-- Баллы канала Twitch: заказ трека без команд -->
+      <div class="card reward-card">
+        <div class="card-head">
+          <h2>Заказ трека за баллы канала Twitch</h2>
+          <span class="pill" id="rewardState">проверяю…</span>
+        </div>
+        <p class="muted small">
+          Зритель нажимает награду в чате Twitch и вписывает ссылку — трек встаёт в очередь
+          сам. Команды <code>!sr</code> не нужны. Баллы списывает Twitch, возвращает тоже он.
+        </p>
+        <div class="reward-grid">
+          <label class="sfield"><span class="lbl">Название награды</span>
+            <input id="rwTitle" value="Заказать трек" /></label>
+          <label class="sfield"><span class="lbl">Цена, баллов канала</span>
+            <input type="number" id="rwCost" value="1000" min="1" /></label>
+          <label class="sfield"><span class="lbl">Проверять новые, сек</span>
+            <input type="number" id="rwPoll" value="12" min="5" /></label>
+          <label class="stoggle"><input type="checkbox" id="rwEnabled" checked /> Включить заказ без команд</label>
+        </div>
+        <div class="hint" style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn ghost tiny" id="btnSaveReward">Сохранить</button>
+          <button class="btn ghost tiny" id="btnListRewards">Показать награды канала</button>
+          <span id="rewardOut" class="muted small"></span>
+        </div>
+        <div class="reward-list" id="rewardList"></div>
+      </div>
       <div class="grid-2">
         <div class="card">
           <div class="card-head"><h2>Топ зрителей</h2></div>
@@ -493,7 +523,28 @@
           <button class="btn" id="btnSaveCfg">Сохранить и перезапустить</button>
         </div>
       </header>
+      <!-- Если что-то не работает — здесь всё для разбора -->
+      <div class="card diag-card">
+        <div class="card-head">
+          <h2>Если что-то не работает</h2>
+          <span class="pill" id="diagState">журнал</span>
+        </div>
+        <p class="muted small">
+          Нажмите «Скачать журнал» — сохранится файл с историей того, что делала программа.
+          Кнопка «Скачать диагностику» — краткая сводка: что установлено и куда вошли
+          (без паролей и токенов). Оба файла можно прислать мне — так я увижу причину,
+          а не буду угадывать.
+        </p>
+        <div class="hint" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <button class="btn ghost tiny" id="btnLogDownload">Скачать журнал</button>
+          <button class="btn ghost tiny" id="btnDiagDownload">Скачать диагностику</button>
+          <button class="btn ghost tiny" id="btnLogRefresh">Показать последние строки</button>
+          <span class="muted small" id="logPath"></span>
+        </div>
+        <pre class="log-box" id="logBox">здесь появятся последние строки журнала</pre>
+      </div>
       <div class="settings" id="settings"></div>
+
     </section>
   </main>
 </div>

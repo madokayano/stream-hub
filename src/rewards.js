@@ -1,0 +1,148 @@
+'use strict';
+/**
+ * Баллы канала Twitch → заказ трека БЕЗ команд.
+ *
+ * Как это работает:
+ *  1) в канале есть награда (Channel Points) «Заказать трек»
+ *  2) зритель нажимает её в чате Twitch и вписывает ссылку/название
+ *  3) этот модуль раз в несколько секунд спрашивает Twitch про невыполненные
+ *     награды, ставит трек в очередь и отмечает награду выполненной
+ *  4) если трек поставить не удалось — награда отменяется, баллы возвращаются
+ *
+ * Никаких вебхуков и публичных адресов не нужно — только исходящие запросы.
+ */
+class PointsRewards {
+  constructor({ bus, state, logger, twitch, player }) {
+    this.bus = bus;
+    this.state = state;
+    this.logger = logger;
+    this.twitch = twitch;
+    this.player = player;
+    this.timer = null;
+    this.reward = null;
+    this.busy = false;
+    this.seen = new Set();
+  }
+
+  get cfg() {
+    return this.state.config.twitchRewards || {};
+  }
+
+  start() {
+    this.stop();
+    if (!this.cfg.enabled) {
+      this.logger.info('[rewards] награды за баллы выключены');
+      return;
+    }
+    // первый проход — сразу, дальше по таймеру
+    this.tick();
+    const sec = Math.max(5, Number(this.cfg.pollSeconds) || 12);
+    this.timer = setInterval(() => this.tick(), sec * 1000);
+    this.logger.info(`[rewards] опрос наград каждые ${sec} с`);
+  }
+
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    this.reward = null;
+  }
+
+  /** Создать награду в канале (кнопка в панели) */
+  async createReward() {
+    if (!this.twitch?.connected && !this.twitch?.accessToken) {
+      throw new Error('Сначала войдите в Twitch (Настройки → Вход в аккаунты)');
+    }
+    const reward = await this.twitch.ensureTrackReward({
+      title: this.cfg.rewardTitle || 'Заказать трек',
+      cost: Number(this.cfg.rewardCost) || 1000,
+      prompt: 'Вставьте ссылку на трек (YouTube, Spotify, Яндекс.Музыка, ВК Музыка) или напишите название',
+    });
+    if (!reward) throw new Error('Twitch не создал награду — проверьте права clips/redemptions и что вы партнёр/аффилиат');
+    this.reward = reward;
+    this.state.updateConfig({ twitchRewards: { rewardId: reward.id, rewardTitle: reward.title } });
+    this.logger.info(`[rewards] награда готова: ${reward.title} (${reward.cost} баллов)`);
+    return reward;
+  }
+
+  async listRewards() {
+    if (!this.twitch?.accessToken) throw new Error('Сначала войдите в Twitch');
+    return this.twitch.listRewards();
+  }
+
+  /** Один проход: забрать новые награды и поставить треки */
+  async tick() {
+    if (this.busy) return;
+    if (!this.twitch?.accessToken || !this.twitch?.clientId) return;
+
+    this.busy = true;
+    try {
+      // награду создаём один раз и запоминаем
+      if (!this.reward?.id) {
+        if (this.cfg.rewardId) {
+          this.reward = { id: this.cfg.rewardId, title: this.cfg.rewardTitle };
+        } else {
+          const list = await this.twitch.listRewards().catch(() => []);
+          const found = list.find(
+            (r) => r.title.toLowerCase() === String(this.cfg.rewardTitle || 'Заказать трек').toLowerCase(),
+          );
+          if (!found) { this.busy = false; return; } // ещё не создана — ничего не делаем
+          this.reward = found;
+          this.state.updateConfig({ twitchRewards: { rewardId: found.id } });
+        }
+      }
+
+      const list = await this.twitch.pendingRedemptions(this.reward.id);
+      for (const r of list) {
+        if (this.seen.has(r.id)) continue;
+        this.seen.add(r.id);
+        await this.handleOne(r);
+        if (this.seen.size > 500) this.seen = new Set([...this.seen].slice(-250));
+      }
+    } catch (err) {
+      this.logger.warn(`[rewards] ${err.message}`);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async handleOne(r) {
+    const user = r.user_login || r.user_name || 'зритель';
+    const query = String(r.user_input || '').trim();
+
+    if (!query) {
+      await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: true });
+      this.bus.emitEvent('bot', { text: `@${user}, в награде пустая ссылка — баллы вернул`, platform: 'twitch' });
+      return;
+    }
+
+    try {
+      const track = await this.player.request({
+        query,
+        user: `twitch:${user}`,
+        platform: 'twitch',
+        via: 'reward',
+        points: Number(r.reward?.cost) || 0,
+      });
+
+      await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: false });
+
+      const pos = this.player.current?.id === track.id
+        ? 'запускаю'
+        : `в очереди (позиция ${this.player.queue.findIndex((t) => t.id === track.id) + 1})`;
+
+      const text = `@${user}, «${track.title}» ${pos} — заказ за ${r.reward?.cost || 0} баллов канала`;
+      this.bus.emitEvent('bot', { text, platform: 'twitch' });
+      if (this.twitch.connected) this.twitch.sendMessage(text);
+      this.logger.info(`[rewards] ${user}: ${track.title}`);
+    } catch (err) {
+      // не смогли поставить — вернуть баллы
+      await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: true });
+      const text = `@${user}, не получилось добавить трек: ${err.message}. Баллы вернул`;
+      this.bus.emitEvent('bot', { text, platform: 'twitch' });
+      if (this.twitch.connected) this.twitch.sendMessage(text);
+      this.logger.warn(`[rewards] ${user}: ${err.message}`);
+    }
+  }
+}
+
+module.exports = { PointsRewards };

@@ -43,6 +43,7 @@ const DEFAULT_CONFIG = {
     clientSecret: '',
   },
   youtube: { enabled: true, liveId: '', cookie: '' },
+  yandex: { cookie: '', login: '' },   // вход в Яндекс.Музыку (нужен для прямого чтения)
   kick: { enabled: false, channel: '', sessionToken: '', xsrf: '' },
   vkplay: { enabled: false, channelUrl: '', wsUrl: '', note: 'Официального chat-API нет — используйте вебхук/custom-адаптер' },
   donations: {
@@ -79,16 +80,39 @@ const DEFAULT_CONFIG = {
     localFolder: '',
     allowYoutube: true,
     allowSoundcloud: true,
+    allowSpotify: true,
+    allowYandex: true,
+    allowVk: true,
     allowFiles: true,
     allowOther: true,
+    maxVideoHeight: 720,
   },
+  /**
+   * Клипы: только МУЗЫКАЛЬНЫЕ (видео/аудио из доната или ссылки).
+   * Клипы Twitch больше не создаются — это отключено.
+   */
+  musicClips: {
+    enabled: true,
+    fromDonation: true,
+    fromLink: true,
+    maxDurationSec: 600,
+    autoplay: true,
+  },
+  /** совместимость со старыми сборками */
   clips: {
-    autoCreate: true,
+    autoCreate: false,
     fromDonation: true,
     interrupt: true,
-    cooldownSec: 120,
+    cooldownSec: 0,
     logLimit: 200,
     embedWhitelist: true,
+  },
+  twitchRewards: {
+    enabled: true,
+    rewardTitle: 'Заказать трек',
+    rewardCost: 1000,
+    rewardId: '',
+    pollSeconds: 12,
   },
   goal: {
     enabled: true,
