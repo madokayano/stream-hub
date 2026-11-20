@@ -623,14 +623,31 @@
       host.innerHTML = '<div class="empty small">запрашиваю…</div>';
       try {
         const { rewards } = await SH.api('/api/rewards');
+        const current = S.config?.twitchRewards?.rewardId || '';
         host.innerHTML = rewards.length
           ? rewards.map((r) => `
             <div class="reward-item">
               <span class="ri-cost">${r.cost}</span>
-              <span class="ri-name">${esc(r.title)}</span>
+              <span class="ri-name">${esc(r.title)}${r.id === current ? ' <span class="ri-state">· используется</span>' : ''}</span>
               <span class="ri-state">${r.is_enabled ? 'включена' : 'выключена'} · ${r.is_user_input_required ? 'нужен текст' : 'без текста'}</span>
+              <button class="btn ghost tiny" data-pick="${r.id}" ${r.id === current ? 'disabled' : ''}>Использовать</button>
             </div>`).join('')
-          : '<div class="empty small">наград нет — нажмите «Создать награду в Twitch»</div>';
+          : '<div class="empty small">наград нет — создайте в кабинете Twitch или нажмите «Создать награду в Twitch»</div>';
+
+        // выбрать награду, созданную вручную в кабинете Twitch
+        host.querySelectorAll('[data-pick]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            try {
+              const res = await SH.api('/api/rewards/pick', { method: 'POST', body: { id: btn.dataset.pick } });
+              SH.toast(`Награда «${res.reward.title}» подключена`, 'ok');
+              if (!res.требует_текст) {
+                SH.toast('ВАЖНО: в кабинете Twitch включите «Требовать текст от зрителя» — иначе ссылку некуда вписать', 'err');
+              }
+              await loadState();
+              $('#btnListRewards')?.click();
+            } catch (err) { SH.toast(err.message, 'err'); }
+          });
+        });
       } catch (err) { host.innerHTML = `<div class="empty small">${esc(err.message)}</div>`; }
     });
 

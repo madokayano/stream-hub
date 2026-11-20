@@ -1,6 +1,6 @@
 {
   "name": "stream-hub",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "description": "Мультичат, донаты, треки и клипы для стримера — панель управления и OBS-оверлеи",
   "main": "main.js",
   "type": "commonjs",
@@ -49,12 +49,6 @@
     "asar": true,
     "win": {
       "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        },
         {
           "target": "portable",
           "arch": [

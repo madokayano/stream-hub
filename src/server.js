@@ -813,6 +813,28 @@ function createApp({ demo = false } = {}) {
   app.get('/api/rewards/diagnose', wrap(async (req, res) => {
     const steps = await twitch.diagnoseRewards();
     const own = state.twitchAuth || {};
+    // если награда уже выбрана — проверим, что у неё включён ввод текста
+    let выбранная = null;
+    const rid = state.config.twitchRewards?.rewardId;
+    if (rid) {
+      try {
+        const list = await twitch.listRewards();
+        const r = list.find((x) => x.id === rid);
+        if (r) {
+          выбранная = {
+            название: r.title,
+            цена: r.cost,
+            требует_текст: Boolean(r.is_user_input_required),
+            включена: Boolean(r.is_enabled),
+            подсказка: !r.is_user_input_required
+              ? 'В кабинете Twitch включите «Требовать текст от зрителя» — иначе зритель не сможет вписать ссылку'
+              : (!r.is_enabled ? 'Награда выключена в кабинете Twitch — включите её' : 'всё в порядке'),
+          };
+        } else {
+          выбранная = { ошибка: 'награда с сохранённым id не найдена — выберите заново' };
+        }
+      } catch (e) { выбранная = { ошибка: e.message }; }
+    }
     ok(res, {
       steps,
       канал_в_настройках: state.config.twitch?.channel || '(пусто)',
@@ -824,6 +846,38 @@ function createApp({ demo = false } = {}) {
         : null,
       баллы_канала: 'начисляет Twitch, программа только списывает через награды',
       свои_баллы: Boolean(state.config.points?.enabled),
+      выбранная_награда: выбранная,
+    });
+  }));
+
+  /**
+   * Взять награду, которую стример создал САМ в кабинете Twitch.
+   * Не важно, как она называется — запоминаем её id, и дальше работаем по нему.
+   */
+  app.post('/api/rewards/pick', wrap(async (req, res) => {
+    const id = String(req.body?.id || '').trim();
+    if (!id) throw new Error('Не передан id награды');
+    const list = await twitch.listRewards();
+    const found = list.find((r) => r.id === id);
+    if (!found) throw new Error('Такой награды нет в канале — обновите список');
+
+    state.updateConfig({
+      twitchRewards: {
+        enabled: true,
+        rewardId: found.id,
+        rewardTitle: found.title,
+        rewardCost: Number(found.cost) || state.config.twitchRewards?.rewardCost || 1000,
+      },
+    });
+    rewards.stop();
+    rewards.start();
+
+    res.json({
+      ok: true,
+      reward: found,
+      // главное предупреждение: без «требовать текст» зритель не сможет вписать ссылку
+      требует_текст: Boolean(found.is_user_input_required),
+      включена: Boolean(found.is_enabled),
     });
   }));
 
