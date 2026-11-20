@@ -215,7 +215,7 @@
     const thumb = $('#npThumb');
     if (cur) {
       $('#npTitle').textContent = cur.title || '—';
-      const viaLabel = { donation: 'донат', points: 'баллы', clip: 'клип', reward: 'баллы канала', manual: 'панель' }[cur.via] || cur.via || '';
+      const viaLabel = { donation: 'донат', points: 'баллы Twitch', clip: 'клип', reward: 'баллы канала Twitch', manual: 'панель' }[cur.via] || cur.via || '';
       const vidNote = cur.hasVideo || cur.asClip ? ' · 🎬 с видео' : ' · 🔊 только звук';
       $('#npArtist').textContent = `${cur.providerLabel || cur.artist || cur.source || ''} · ${viaLabel}${vidNote} · заказал ${cur.requestedBy}`;
       if (cur.thumb) { thumb.style.backgroundImage = `url("${cur.thumb}")`; thumb.innerHTML = ''; }
@@ -336,6 +336,22 @@
   }
 
   // ── донаты ───────────────────────────────────────────────────────────────
+  // ── превью оверлеев ──────────────────────────────────────────────────────
+  function initOverlayPreview() {
+    const btn = $('#btnOpenNowPlaying');
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+      window.open(`${location.origin}/overlay/nowplaying.html`, '_blank');
+    });
+    // обновляем превью при смене трека — чтобы сравнение было честным
+    setInterval(() => {
+      const f = $('#pvNowPlaying');
+      if (f && f.contentWindow) {
+        try { f.contentWindow.location.reload(); } catch { /* сами обновятся по ws */ }
+      }
+    }, 20000);
+  }
+
   // ── громкость музыки ─────────────────────────────────────────────────────
   function initVolume() {
     const slider = $('#volumeSlider');
@@ -576,6 +592,30 @@
         SH.toast(err.message, 'err');
         $('#rewardOut').textContent = err.message;
       } finally { btn.disabled = false; btn.textContent = 'Создать награду в Twitch'; }
+    });
+
+    $('#btnDiagRewards')?.addEventListener('click', async () => {
+      const host = $('#rewardList');
+      host.innerHTML = '<div class="empty small">проверяю…</div>';
+      try {
+        const d = await SH.api('/api/rewards/diagnose');
+        const lines = d.steps.map((s) => `${s.успех ? '✓' : '✗'} ${s.шаг}: ${s.текст}`);
+        const mismatch = d.канал_совпадает === false;
+        host.innerHTML = `
+          <div class="reward-item" style="flex-direction:column;align-items:flex-start;gap:6px">
+            <b>Проверка награды</b>
+            <span class="muted small">канал в настройках: ${esc(d.канал_в_настройках)}</span>
+            <span class="muted small">канал по токену: ${esc(d.канал_по_токену)}</span>
+            ${mismatch ? `<span style="color:#ffb84d;font-size:12px">
+              ⚠ Названия не совпадают — исправьте поле «Канал» в настройках на «${esc(d.канал_по_токену)}»
+            </span>` : ''}
+            <span class="muted small">свои баллы программы: ${d.свои_баллы ? 'ВКЛЮЧЕНЫ (не нужно)' : 'выключены, правильно'}</span>
+            <div style="font-size:12px;line-height:1.7">${lines.map((l) => esc(l)).join('<br>')}</div>
+          </div>`;
+        const bad = d.steps.find((s) => !s.успех);
+        if (!bad) SH.toast('Всё в порядке — награда должна создаваться', 'ok');
+        else SH.toast(`Заминка на шаге: ${bad.шаг}`, 'err');
+      } catch (err) { host.innerHTML = `<div class="empty small">${esc(err.message)}</div>`; }
     });
 
     $('#btnListRewards')?.addEventListener('click', async () => {
@@ -1075,7 +1115,12 @@
   }
 
   function initPoints() {
-    $('#pointsForm').addEventListener('submit', async (e) => {
+    // Своих баллов больше нет — начисление вручную убрано.
+    // Всё, что осталось: показать баллы канала Twitch (их считает Twitch).
+    const form = $('#pointsForm');
+    if (!form) return;
+
+    form.addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
         await SH.api('/api/points', {
@@ -1125,7 +1170,8 @@
     },
     {
       title: 'Баллы и цены', icon: 'star', fields: [
-        { path: 'points.enabled', label: 'Начислять баллы', type: 'bool' },
+        { path: 'points.enabled', label: 'Свои баллы (внутренние) — не нужно', type: 'bool',
+          hint: 'выключено: заказ идёт за баллы канала Twitch. Включайте только если хотите свою валюту' },
         { path: 'points.perMessage', label: 'Баллов за сообщение', type: 'number' },
         { path: 'points.cooldownSec', label: 'Кулдаун, с', type: 'number' },
         { path: 'points.currencyName', label: 'Название валюты' },
@@ -1647,6 +1693,7 @@
   paintIcons();
   initNav();
   initChat();
+  initOverlayPreview();
   initVolume();
   initAudioCheck();
   initDiagnostics();

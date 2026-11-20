@@ -585,3 +585,13 @@ input[type="range"] { accent-color: #a970ff; width: 100%; }
 }
 .vol-icon { position: relative; }
 .vol-wave { transition: opacity .2s ease; }
+
+/* ── Превью оверлеев ────────────────────────────────────────────────────── */
+.preview-card { gap: 8px; }
+.preview-row { display: flex; gap: 14px; flex-wrap: wrap; }
+.preview-box { display: flex; flex-direction: column; gap: 6px; }
+.preview-label { font-size: 10.5px; letter-spacing: .4px; text-transform: uppercase; color: #6f7590; }
+.preview-box iframe {
+  border: 1px dashed rgba(169, 112, 255, .35); border-radius: 10px;
+  background: #0b0c12; width: 420px; height: 120px;
+}

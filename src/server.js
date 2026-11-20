@@ -809,6 +809,24 @@ function createApp({ demo = false } = {}) {
     });
   });
 
+  /** Пошагово: где именно ломается создание награды */
+  app.get('/api/rewards/diagnose', wrap(async (req, res) => {
+    const steps = await twitch.diagnoseRewards();
+    const own = state.twitchAuth || {};
+    ok(res, {
+      steps,
+      канал_в_настройках: state.config.twitch?.channel || '(пусто)',
+      канал_по_токену: own.login || '(неизвестен)',
+      id_по_токену: own.userId || '(неизвестен)',
+      // если не совпадает — почти наверняка в настройках опечатка
+      канал_совпадает: own.login
+        ? String(state.config.twitch?.channel || '').toLowerCase().replace(/^#/, '') === own.login.toLowerCase()
+        : null,
+      баллы_канала: 'начисляет Twitch, программа только списывает через награды',
+      свои_баллы: Boolean(state.config.points?.enabled),
+    });
+  }));
+
   /** Есть ли права на награды (понятный текст вместо технической ошибки) */
   app.get('/api/rewards/check', wrap(async (req, res) => {
     const info = await twitch.checkRewardsAccess();

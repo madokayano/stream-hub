@@ -378,6 +378,30 @@
         </div>
       </div>
 
+      <!-- Проверка оверлеев: видно, что реально показывают наши источники -->
+      <div class="card preview-card">
+        <div class="card-head">
+          <h2>Проверка оверлеев — что реально видят зрители</h2>
+          <button class="btn ghost tiny" id="btnOpenNowPlaying">Открыть в браузере</button>
+        </div>
+        <p class="muted small">
+          Это наши оверлеи, они берут данные из этого же приложения.
+          <b>Если здесь правильный трек, а в OBS — что-то другое, значит в OBS
+          добавлен другой источник</b> (или он закэширован). Проверьте его адрес:
+          правой кнопкой по источнику → «Свойства».
+        </p>
+        <div class="preview-row">
+          <div class="preview-box">
+            <span class="preview-label">плашка nowplaying.html</span>
+            <iframe id="pvNowPlaying" src="/overlay/nowplaying.html" width="420" height="120" title="плашка"></iframe>
+          </div>
+          <div class="preview-box">
+            <span class="preview-label">полоска goal.html</span>
+            <iframe id="pvGoal" src="/overlay/goal.html" width="420" height="120" title="полоска"></iframe>
+          </div>
+        </div>
+      </div>
+
       <div class="grid-player">
         <div class="card now">
           <div class="card-head"><h2>Сейчас играет</h2><span class="muted small" id="npTime">—</span></div>
@@ -462,7 +486,7 @@
       <header class="view-head">
         <div>
           <h1>Баллы</h1>
-          <p class="muted">Баллы канала Twitch · начисление за сообщения · трата на треки</p>
+          <p class="muted">Только баллы канала Twitch — свои внутренние не используются</p>
         </div>
         <div class="head-tools">
           <button class="btn" id="btnCreateReward">Создать награду в Twitch</button>
@@ -491,33 +515,17 @@
         <div class="hint" style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn ghost tiny" id="btnSaveReward">Сохранить</button>
           <button class="btn ghost tiny" id="btnListRewards">Показать награды канала</button>
+          <button class="btn ghost tiny" id="btnDiagRewards">Почему не создаётся?</button>
           <span id="rewardOut" class="muted small"></span>
         </div>
         <div class="reward-list" id="rewardList"></div>
       </div>
       <div class="grid-2">
         <div class="card">
-          <div class="card-head"><h2>Топ зрителей</h2></div>
+          <div class="card-head"><h2>Баллы канала Twitch</h2></div>
           <div class="table" id="pointsTable"><div class="empty">Пока никого</div></div>
         </div>
-        <div class="card">
-          <div class="card-head"><h2>Начислить вручную</h2></div>
-          <form class="form" id="pointsForm">
-            <div class="row">
-              <label>Платформа
-                <select id="ptPlatform">
-                  <option value="twitch">twitch</option>
-                  <option value="youtube">youtube</option>
-                  <option value="kick">kick</option>
-                        <option value="vkplay">vkplay</option>
-                </select>
-              </label>
-              <label>Ник<input id="ptUser" placeholder="Mira" /></label>
-            </div>
-            <label>Сколько<input type="number" id="ptAmount" value="100" /></label>
-            <button class="btn">Начислить</button>
-          </form>
-          <div class="hint">Команды чата: <code id="cmdList">—</code></div>
+
         </div>
       </div>
     </section>

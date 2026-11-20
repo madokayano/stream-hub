@@ -59,7 +59,12 @@ const DEFAULT_CONFIG = {
     pollSeconds: 20,
   },
   points: {
-    enabled: true,
+    /**
+     * Внутренние баллы Stream Hub ВЫКЛЮЧЕНЫ по умолчанию.
+     * Заказ трека идёт через баллы канала Twitch (награды), а свои баллы
+     * только путали: их никто не начисляет, кроме самой программы.
+     */
+    enabled: false,
     perMessage: 1,
     cooldownSec: 60,
     currencyName: 'баллы',

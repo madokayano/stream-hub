@@ -249,11 +249,18 @@ class TwitchAdapter {
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const err = new Error(
-        res.status === 401
-          ? 'Twitch не принял токен (401). Войдите в Twitch заново — Настройки → Вход в аккаунты'
-          : (json.message || `Helix ${res.status}`),
-      );
+      const detail = json.message || json.error || '';
+      let text;
+      if (res.status === 401) {
+        text = 'Twitch не принял токен (401). Войдите в Twitch заново — Настройки → Вход в аккаунты';
+      } else if (res.status === 404) {
+        text = `Twitch не нашёл данные (404) в ${pathname}. `
+          + 'Обычно это значит: канал не партнёр/аффилиат, либо неверно определён канал';
+      } else {
+        text = `Helix ${res.status}${detail ? `: ${detail}` : ''} (${pathname})`;
+      }
+      const err = new Error(text);
+      err.helixPath = pathname;
       err.status = res.status;
       // 401 — токен просрочен/неверный, 403 — у токена нет прав (награды!)
       err.needsRelogin = res.status === 401 || res.status === 403;
@@ -269,6 +276,39 @@ class TwitchAdapter {
    * Зритель нажимает её в чате Twitch — и трек заказывается за баллы канала.
    * Команды !sr при этом не нужны.
    */
+  /**
+   * Пошаговая проверка «почему не создаётся награда».
+   * Возвращает список шагов с результатом каждого — видно, где именно ломается.
+   */
+  async diagnoseRewards() {
+    const steps = [];
+    const add = (name, ok, text) => steps.push({ шаг: name, успех: Boolean(ok), текст: text });
+
+    const token = this.accessToken;
+    add('токен есть', Boolean(token), token ? `длина ${token.length}, начинается на ${token.slice(0, 4)}…` : 'не вошли в Twitch');
+    if (!token) return steps;
+
+    const info = await this.validateToken(token);
+    add('токен принят Twitch', info.ok, info.ok ? `канал ${info.login} (id ${info.userId})` : (info.error || 'не принят'));
+    if (!info.ok) return steps;
+
+    add('право на награды', (info.scopes || []).includes('channel:read:redemptions'),
+      (info.scopes || []).includes('channel:read:redemptions')
+        ? 'есть channel:read:redemptions'
+        : `нет права channel:read:redemptions. Сейчас выданы: ${(info.scopes || []).join(', ') || 'никаких'}`);
+
+    // главное отличие 404 от 403: 404 = канал не аффилиат/не найден, 403 = нет права
+    let reach = null;
+    try {
+      const r = await this.helix('channel_points/custom_rewards', { query: { broadcaster_id: info.userId } });
+      reach = { ok: true, count: (r.data || []).length };
+      add('канал даёт награды', true, `наград в канале: ${reach.count}`);
+    } catch (err) {
+      add('канал даёт награды', false, err.message);
+    }
+    return steps;
+  }
+
   async ensureTrackReward({ title = 'Заказать трек', cost = 1000, prompt } = {}) {
     const user = await this.resolveBroadcaster();
     const list = await this.helix('channel_points/custom_rewards', {
@@ -372,16 +412,31 @@ class TwitchAdapter {
     } catch { return false; }
   }
 
+  /**
+   * Свой канал. ВАЖНО: сначала пробуем по ID из токена — он всегда наш.
+   * Логин из настроек может быть с опечаткой (например madoka_yano вместо
+   * madokayano) — именно из-за этого был «Helix 404».
+   */
   async resolveBroadcaster() {
     if (this.helixUser) return this.helixUser;
-    const channel = this.cfg().channel.toLowerCase();
-    const viaLogin = await this.helix('users', { query: { login: channel } }).catch(() => null);
-    if (viaLogin?.data?.[0]) return (this.helixUser = viaLogin.data[0]);
-    if (this.userId) {
-      const viaId = await this.helix('users', { query: { id: this.userId } });
+    await this.ensureIdentity();
+    const ownId = this.state.twitchAuth.userId || '';
+
+    if (ownId) {
+      const viaId = await this.helix('users', { query: { id: ownId } }).catch(() => null);
       if (viaId?.data?.[0]) return (this.helixUser = viaId.data[0]);
     }
-    throw new Error('Не удалось определить канал для клипа');
+
+    const channel = String(this.cfg().channel || '').trim().toLowerCase().replace(/^#/, '');
+    if (channel) {
+      const viaLogin = await this.helix('users', { query: { login: channel } }).catch(() => null);
+      if (viaLogin?.data?.[0]) return (this.helixUser = viaLogin.data[0]);
+    }
+
+    throw new Error(
+      `Не удалось определить канал Twitch. В настройках указан «${this.cfg().channel || 'пусто'}» — `
+      + 'проверьте логин канала или войдите в Twitch заново',
+    );
   }
 
   async createClip({ withDelay = false } = {}) {
