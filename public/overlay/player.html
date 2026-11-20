@@ -56,6 +56,28 @@
   let element = null;
   let failsafe = null;
   let isYT = false;
+  let volume = 1;      // 0..1
+  let muted = false;
+
+  /** Применить громкость к тому, что играет сейчас */
+  function applyVolume() {
+    const v = muted ? 0 : volume;
+    try {
+      if (element && !isYT && 'volume' in element) {
+        element.volume = Math.max(0, Math.min(1, v));
+        element.muted = muted || v === 0;
+      }
+      if (splitEl) { splitEl.volume = Math.max(0, Math.min(1, v)); splitEl.muted = muted || v === 0; }
+      if (isYT && element?.contentWindow) {
+        element.contentWindow.postMessage(JSON.stringify({
+          event: 'command', func: 'setVolume', args: [Math.round(v * 100)],
+        }), '*');
+        element.contentWindow.postMessage(JSON.stringify({
+          event: 'command', func: muted ? 'mute' : 'unMute', args: [],
+        }), '*');
+      }
+    } catch { /* окно ещё не готово — применим при загрузке */ }
+  }
 
   /** Пауза/продолжить для текущего элемента (video|audio|iframe YouTube). */
   function setPaused(flag) {
@@ -189,6 +211,8 @@
       setTimeout(() => ended(track.id), 4000);
     };
     host.appendChild(el);
+    applyVolume();
+    el.addEventListener('loadeddata', applyVolume, { once: true });
     // Говорим прямо, что происходит — чтобы не гадать по чёрному экрану
     if (wantVideo) {
       el.onloadedmetadata = () => {
@@ -210,6 +234,7 @@
       au.onended = () => ended(track.id);
       host.appendChild(au);
       splitEl = au;
+      applyVolume();
       const sync = () => {
         if (!splitEl || !element) return;
         if (Math.abs((splitEl.currentTime || 0) - (element.currentTime || 0)) > 0.4) {
@@ -238,6 +263,8 @@
     element = iframe;
 
     armFailsafe(track);
+    setTimeout(applyVolume, 1500);
+    setTimeout(applyVolume, 3500);
     if (isYT) {
       // слушаем события YouTube IFrame API
       window.onmessage = (e) => {
@@ -265,7 +292,24 @@
     }
   }
 
+  // Начальная громкость из ядра (применяется и при перезапуске OBS)
+  fetch('/api/player/volume').then((r) => r.json()).then((d) => {
+    if (d && d.ok) {
+      volume = (Number(d.volume) ?? 100) / 100;
+      muted = Boolean(d.muted);
+      applyVolume();
+    }
+  }).catch(() => {});
+
   SH.connect((p) => {
+    // ползунок громкости в панели — сразу сюда
+    if (p.type === 'volume') {
+      const v = p.payload || {};
+      volume = Number(v.volume ?? 100) / 100;
+      muted = Boolean(v.muted);
+      applyVolume();
+      return;
+    }
     if (p.type !== 'player') return;
     const snap = p.payload || {};
     const next = snap.current;

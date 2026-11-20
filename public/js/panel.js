@@ -336,7 +336,101 @@
   }
 
   // ── донаты ───────────────────────────────────────────────────────────────
+  // ── громкость музыки ─────────────────────────────────────────────────────
+  function initVolume() {
+    const slider = $('#volumeSlider');
+    if (!slider) return;
+    const label = $('#volumeValue');
+    const icon = $('#volIcon');
+    const mute = $('#volumeMute');
+    let saveTimer = null;
+
+    const paint = (vol, isMuted) => {
+      slider.value = vol;
+      slider.style.setProperty('--vol', `${vol}%`);
+      if (label) label.textContent = `${vol}%`;
+      // иконка звука: волны гаснут, а при нуле/муте перечёркиваем
+      if (icon) {
+        const silent = isMuted || vol === 0;
+        icon.classList.toggle('is-silent', silent);
+        const waves = icon.querySelectorAll('.vol-wave');
+        waves.forEach((w, i) => {
+          w.style.opacity = silent ? '0' : (vol < 45 && i === 1 ? '.25' : '1');
+        });
+      }
+      if (mute) mute.checked = Boolean(isMuted);
+    };
+
+    const push = (vol, isMuted, quiet) => {
+      paint(vol, isMuted);
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(async () => {
+        try {
+          await SH.api('/api/player/volume', { method: 'PUT', body: { volume: vol, muted: isMuted } });
+          if (!quiet) SH.toast(`Громкость: ${isMuted ? 'без звука' : vol + '%'}`, 'ok');
+        } catch (err) { SH.toast(err.message, 'err'); }
+      }, 240);
+    };
+
+    // начальное значение из настроек
+    SH.api('/api/player/volume').then((d) => {
+      if (d?.ok) paint(Number(d.volume) ?? 100, d.muted);
+    }).catch(() => {});
+
+    slider.addEventListener('input', () => {
+      push(Number(slider.value), mute?.checked, true);
+    });
+    slider.addEventListener('change', () => {
+      push(Number(slider.value), mute?.checked, false);
+    });
+    mute?.addEventListener('change', () => {
+      push(Number(slider.value), mute.checked, false);
+    });
+  }
+
   // ── журнал и диагностика ─────────────────────────────────────────────────
+  /** Проверка звука: тон в браузере + разбор, где может рваться */
+  function initAudioCheck() {
+    const btn = $('#btnAudioCheck');
+    const tone = $('#btnTestTone');
+    if (!btn) return;
+
+    const playTone = async () => {
+      try {
+        const a = new Audio('/api/audio/test-tone');
+        a.volume = Math.min(1, (Number($('#volumeSlider')?.value ?? 100)) / 100);
+        await a.play();
+        return 'тон проигран';
+      } catch (err) { return `тон не проигрался: ${err.message}`; }
+    };
+
+    tone?.addEventListener('click', async () => {
+      const r = await playTone();
+      SH.toast(r === 'тон проигран'
+        ? 'Тон слышен здесь? Значит звук в браузере есть — проверяйте OBS'
+        : r, r === 'тон проигран' ? 'ok' : 'err');
+    });
+
+    btn.addEventListener('click', async () => {
+      const host = $('#logBox');
+      host.textContent = 'проверяю…';
+      try {
+        const { проверка } = await SH.api('/api/audio/check');
+        const lines = [
+          'ПРОВЕРКА ЗВУКА',
+          `  играет сейчас : ${проверка.играет_сейчас ? `${проверка.играет_сейчас.title} (${проверка.играет_сейчас.источник})` : 'ничего'}`,
+          `  громкость     : ${проверка.громкость}%`,
+          `  без звука     : ${проверка.без_звука ? 'ДА — выключите галочку' : 'нет'}`,
+          `  поток у трека : ${проверка.поток_есть ? 'есть' : 'НЕТ — перезакажите трек'}`,
+          '',
+          'ЧТО ДЕЛАТЬ',
+          ...проверка.подсказки.map((h, i) => `  ${i + 1}. ${h}`),
+        ];
+        host.textContent = lines.join('\n');
+      } catch (err) { host.textContent = `проверка не удалась: ${err.message}`; }
+    });
+  }
+
   function initDiagnostics() {
     if (!$('#btnLogDownload')) return;
 
@@ -1553,6 +1647,8 @@
   paintIcons();
   initNav();
   initChat();
+  initVolume();
+  initAudioCheck();
   initDiagnostics();
   initRewards();
   initGoal();

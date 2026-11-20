@@ -480,6 +480,70 @@ function createApp({ demo = false } = {}) {
   }));
 
   // ── треки ────────────────────────────────────────────────────────────────
+  /** Громкость музыки: ползунок в панели → сразу в OBS-плеер */
+  app.put('/api/player/volume', wrap(async (req, res) => {
+    const vol = Math.max(0, Math.min(100, Number(req.body?.volume)));
+    const muted = Boolean(req.body?.muted);
+    if (!Number.isFinite(vol)) throw new Error('Громкость должна быть числом 0..100');
+    state.updateConfig({ tracks: { volume: vol, muted } });
+    bus.emitEvent('volume', { volume: vol, muted });
+    ok(res, { volume: vol, muted });
+  }));
+
+  /**
+   * Самопроверка звука: генератор тишины + реальный файл.
+   * Отвечает, слышно ли вообще, и подсказывает, где именно ломается.
+   */
+  app.get('/api/audio/check', wrap(async (req, res) => {
+    const cur = player.current;
+    const out = {
+      играет_сейчас: cur ? { title: cur.title, источник: cur.providerLabel || cur.source } : null,
+      громкость: state.config.tracks?.volume ?? 100,
+      без_звука: Boolean(state.config.tracks?.muted),
+      поток_есть: Boolean(cur?.streamUrl || cur?.embedUrl || cur?.audioUrl),
+      тестовый_тон: '/api/audio/test-tone',
+      подсказки: [],
+    };
+    if (!cur) out.подсказки.push('Сейчас ничего не играет — поставьте трек и проверьте снова');
+    if (out.без_звука) out.подсказки.push('Включён режим «без звука» — снимите галочку у ползунка громкости');
+    if ((state.config.tracks?.volume ?? 100) === 0) out.подсказки.push('Громкость на 0 — поднимите ползунок');
+    if (cur && !out.поток_есть) out.подсказки.push('У трека нет потока — перезакажите трек');
+    out.подсказки.push('Если в браузере звук есть, а в OBS нет — в OBS у источника должен быть включён звук и «Управление аудио»');
+    out.подсказки.push('В OBS: правой кнопкой по источнику → «Взаимодействовать» → клик по плееру один раз');
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, проверка: out });
+  }));
+
+  /** Короткий тон 440 Гц — проверить, доходит ли звук до OBS */
+  app.get('/api/audio/test-tone', (req, res) => {
+    const file = require('path').join(require('os').tmpdir(), 'streamhub-tone.wav');
+    try {
+      if (!fsLog.existsSync(file)) {
+        // WAV 440 Гц, 2 секунды, 16 бит — пишем вручную, без внешних программ
+        const sr = 44100, dur = 2, n = sr * dur;
+        const buf = Buffer.alloc(44 + n * 2);
+        buf.write('RIFF', 0); buf.writeUInt32LE(36 + n * 2, 4); buf.write('WAVE', 8);
+        buf.write('fmt ', 12); buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20);
+        buf.writeUInt16LE(1, 22); buf.writeUInt32LE(sr, 24); buf.writeUInt32LE(sr * 2, 28);
+        buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34);
+        buf.write('data', 36); buf.writeUInt32LE(n * 2, 40);
+        for (let i = 0; i < n; i += 1) {
+          const v = Math.round(Math.sin((2 * Math.PI * 440 * i) / sr) * 8000);
+          buf.writeInt16LE(v, 44 + i * 2);
+        }
+        fsLog.writeFileSync(file, buf);
+      }
+      res.setHeader('Content-Type', 'audio/wav');
+      res.setHeader('Cache-Control', 'no-store');
+      res.sendFile(file);
+    } catch (err) { fail(res, err, 500); }
+  });
+
+  app.get('/api/player/volume', (req, res) => ok(res, {
+    volume: state.config.tracks?.volume ?? 100,
+    muted: Boolean(state.config.tracks?.muted),
+  }));
+
   app.get('/api/player', (req, res) => ok(res, { player: player.snapshot() }));
 
   app.post('/api/tracks', wrap(async (req, res) => {

@@ -544,3 +544,44 @@ input[type="range"] { accent-color: #a970ff; width: 100%; }
   white-space: pre-wrap; word-break: break-word;
 }
 .log-box:empty::before { content: 'пока пусто'; color: #6b7186; }
+
+/* ── Громкость музыки ───────────────────────────────────────────────────── */
+.volume-row {
+  display: flex; align-items: center; gap: 9px;
+  margin-top: 10px; padding: 7px 10px;
+  border-radius: 10px; background: rgba(255,255,255,.03);
+}
+.vol-icon { font-size: 14px; width: 18px; text-align: center; }
+.vol-value {
+  font-size: 11.5px; color: #a9b0c6; min-width: 38px;
+  font-variant-numeric: tabular-nums; text-align: right;
+}
+.vol-mute { font-size: 11.5px; color: #8b90a6; white-space: nowrap; }
+
+#volumeSlider {
+  -webkit-appearance: none; appearance: none;
+  flex: 1; height: 4px; border-radius: 999px; outline: none;
+  background: linear-gradient(90deg, #a970ff 0%, #a970ff var(--vol, 100%), #2b2f42 var(--vol, 100%), #2b2f42 100%);
+  cursor: pointer;
+}
+#volumeSlider::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 14px; height: 14px; border-radius: 50%;
+  background: #f1eeff; border: 2px solid #a970ff;
+  box-shadow: 0 0 0 3px rgba(169,112,255,.18);
+  cursor: grab;
+}
+#volumeSlider::-moz-range-thumb {
+  width: 12px; height: 12px; border-radius: 50%;
+  background: #f1eeff; border: 2px solid #a970ff; cursor: grab;
+}
+
+/* иконка звука */
+.vol-icon { display: inline-flex; align-items: center; justify-content: center; color: #b9a6ff; }
+.vol-icon.is-silent { color: #6b7186; }
+.vol-icon.is-silent::after {
+  content: ""; position: absolute; width: 20px; height: 2px;
+  background: #ff6b81; transform: rotate(-45deg); border-radius: 2px;
+}
+.vol-icon { position: relative; }
+.vol-wave { transition: opacity .2s ease; }

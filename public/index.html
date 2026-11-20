@@ -393,6 +393,17 @@
                 <button class="btn ghost tiny" id="btnCopyPlayerVideo" title="Ссылка плеера с видео — для показа трека на экране">📋 плеер со видео</button>
                 <button class="btn ghost tiny" id="btnCopyPlayer" title="Ссылка плеера только со звуком — источник скрывается из эфира">📋 только звук</button>
               </div>
+              <div class="volume-row">
+                <span class="vol-icon" id="volIcon" aria-hidden="true">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M11 5 6 9H3v6h3l5 4V5z" /><path class="vol-wave" d="M15.5 8.5a5 5 0 0 1 0 7" /><path class="vol-wave" d="M18.5 5.5a9 9 0 0 1 0 13" />
+                  </svg>
+                </span>
+                <input type="range" id="volumeSlider" min="0" max="100" step="1" value="100"
+                       title="Громкость музыки (работает и для OBS-плеера)" />
+                <span class="vol-value" id="volumeValue">100%</span>
+                <label class="stoggle vol-mute"><input type="checkbox" id="volumeMute" /> без звука</label>
+              </div>
             </div>
           </div>
         </div>
@@ -539,6 +550,8 @@
           <button class="btn ghost tiny" id="btnLogDownload">Скачать журнал</button>
           <button class="btn ghost tiny" id="btnDiagDownload">Скачать диагностику</button>
           <button class="btn ghost tiny" id="btnLogRefresh">Показать последние строки</button>
+          <button class="btn ghost tiny" id="btnAudioCheck">Проверить звук</button>
+          <button class="btn ghost tiny" id="btnTestTone">▶ Тестовый звук (440 Гц)</button>
           <span class="muted small" id="logPath"></span>
         </div>
         <pre class="log-box" id="logBox">здесь появятся последние строки журнала</pre>
