@@ -1201,7 +1201,35 @@
     if (window.HubLogin?.available) {
       const res = await window.HubLogin.open(key);
       if (res?.error) SH.toast(res.error, 'err');
-      else SH.toast(`Открылось окно входа ${key}. Войдите в аккаунт — остальное сделается само.`, 'ok');
+      if (res?.ok) {
+        const src = res.source ? ` (${res.source})` : '';
+        SH.toast(`${key}: вход выполнен${src}${res.login ? ` — ${res.login}` : ''}`, 'ok');
+        await loadState();
+        renderSettings();
+        return;
+      }
+      if (res?.error) return;
+
+      // Окно закрылось, но токен не забрался. Молчать нельзя — иначе выглядит
+      // как «я вошёл, а токена нет». Просим вставить руками.
+      if (key === 'donatex') {
+        const val = window.prompt(
+          'DonateX не отдаёт токен автоматически — он лежит на странице кабинета.\n\n'
+          + '1. В кабинете: Настройки → API и доступ\n'
+          + '2. Нажмите «Показать» у external token и скопируйте его\n'
+          + '3. Вставьте сюда',
+          '',
+        );
+        if (val) {
+          await finishLogin(key, { token: val.trim() });
+          const chk = await SH.api('/api/donations/check', { method: 'POST', body: { platform: 'donatex', token: val.trim() } }).catch((e) => ({ ok: false, error: e.message }));
+          if (chk.ok) SH.toast(`DonateX: токен принят${chk.name ? ` (${chk.name})` : ''}`, 'ok');
+          else SH.toast(`DonateX: ${chk.error || 'токен не принят'}`, 'err');
+        }
+        return;
+      }
+
+      SH.toast(`Окно ${key} закрылось, но токен не получен. Попробуйте «Войти» ещё раз.`, 'err');
       return;
     }
 
@@ -1276,14 +1304,33 @@
   function initLoginBridge() {
     if (!window.HubLogin?.available) return;
     window.HubLogin.onResult((payload) => {
-      if (!payload || payload.cancelled) return;
+      if (!payload) return;
+      if (payload.cancelled) {
+        // окно закрыли, токен не забрался — это надо озвучить, а не молчать
+        const p = payload.platform;
+        if (p === 'donatex') {
+          const val = window.prompt(
+            'DonateX не отдаёт токен автоматически.\n\n'
+            + '1. Кабинет → Настройки → API и доступ\n'
+            + '2. «Показать» у external token → скопировать\n'
+            + '3. Вставить сюда',
+            '',
+          );
+          if (val) finishLogin('donatex', { token: val.trim() });
+        } else if (p) {
+          SH.toast(`${p}: вход не завершён — окно закрылось раньше. Попробуйте «Войти» ещё раз.`, 'err');
+        }
+        return;
+      }
       if (payload.error) { SH.toast(payload.error, 'err'); return; }
       const { platform, token, cookie, extra } = payload;
       if (!token && !cookie) {
-        SH.toast(`${platform}: вход не завершён — попробуйте ещё раз`, 'err');
+        SH.toast(`${platform}: токен не получен. ${platform === 'donatex' ? 'Вставьте external token из кабинета (Настройки → API и доступ).' : 'Попробуйте «Войти» ещё раз.'}`, 'err');
         return;
       }
+      const src = payload.source ? ` (${payload.source})` : '';
       finishLogin(platform, { token, cookie, ...(extra || {}) });
+      if (payload.source) SH.toast(`${platform}: токен получен${src}`, 'ok');
     });
   }
 

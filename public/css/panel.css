@@ -76,7 +76,11 @@ body {
 
 /* ── main ────────────────────────────────────────────────────────────── */
 .main { overflow: hidden; display: flex; }
+/* ВАЖНО: flex-контейнер по умолчанию СЖИМАЕТ детей (flex-shrink:1).
+   Из-за этого карточки в настройках сплющивались, а соседние наезжали друг на
+   друга — «съехавшая вёрстка». Детей не сжимаем. */
 .view { display: none; flex-direction: column; gap: 16px; padding: 22px 26px; overflow-y: auto; width: 100%; }
+.view > * { flex: 0 0 auto; }
 .view.active { display: flex; }
 .view-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 h1 { font-size: 21px; margin: 0 0 2px; letter-spacing: .2px; }
@@ -530,7 +534,8 @@ input[type="range"] { accent-color: #a970ff; width: 100%; }
 .reward-item .ri-state { font-size: 10.5px; color: #7d8296; }
 
 /* ── Журнал и диагностика ───────────────────────────────────────────────── */
-.diag-card { margin-top: 14px; }
+.diag-card { margin-top: 14px; overflow: hidden; }
+.diag-card .log-box { max-height: 200px; }
 .log-box {
   margin: 0; padding: 10px 12px; max-height: 230px; overflow: auto;
   border-radius: 9px; background: rgba(0,0,0,.34);

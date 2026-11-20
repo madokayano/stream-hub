@@ -162,7 +162,11 @@ class TwitchAdapter {
 
   /** Токен владельца канала: сначала OAuth-вход, потом поле «токен канала». */
   get accessToken() {
-    return this.state.twitchAuth.accessToken || this.cfg().userOauth || this.cfg().oauth || '';
+    const raw = this.state.twitchAuth.accessToken
+      || this.cfg().userOauth || this.cfg().oauth || '';
+    // ВАЖНО: токен мог сохраниться как «oauth:xxx» или «Bearer xxx».
+    // Helix принимает только чистый токен — из-за этого был Helix 401.
+    return String(raw).replace(/^oauth:/i, '').replace(/^bearer\s+/i, '').trim();
   }
 
   /** Токен для записи в чат: сначала отдельный токен бота, потом общий. */
@@ -203,7 +207,34 @@ class TwitchAdapter {
     return this.state.twitchAuth.userId || '';
   }
 
+  /**
+   * Убеждаемся, что знаем Client-Id и ID канала.
+   * Если они не сохранились (например, файл данных перенесли), спрашиваем
+   * у Twitch по самому токену — без этого Helix отвечает 401.
+   */
+  async ensureIdentity() {
+    if (this.clientId && this.state.twitchAuth.userId) return true;
+    const token = this.accessToken;
+    if (!token) return false;
+    try {
+      const info = await this.validateToken(token);
+      if (!info.ok) return false;
+      this.state.saveTwitchAuth({
+        accessToken: token,
+        clientId: info.clientId || this.clientId,
+        userId: info.userId || '',
+        login: info.login || '',
+      });
+      if (info.clientId && !this.cfg().clientId) {
+        this.state.updateConfig({ twitch: { clientId: info.clientId } });
+      }
+      this.logger.info(`[twitch] определён Client-Id по токену (${info.login})`);
+      return true;
+    } catch { return false; }
+  }
+
   async helix(pathname, { method = 'GET', body, query } = {}) {
+    await this.ensureIdentity();
     if (!this.accessToken || !this.clientId) throw new Error('Нет OAuth-токена Twitch (нужен вход через Twitch)');
     const url = new URL(`https://api.twitch.tv/helix/${pathname}`);
     for (const [k, v] of Object.entries(query || {})) if (v !== undefined) url.searchParams.set(k, v);
@@ -218,7 +249,11 @@ class TwitchAdapter {
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const err = new Error(json.message || `Helix ${res.status}`);
+      const err = new Error(
+        res.status === 401
+          ? 'Twitch не принял токен (401). Войдите в Twitch заново — Настройки → Вход в аккаунты'
+          : (json.message || `Helix ${res.status}`),
+      );
       err.status = res.status;
       // 401 — токен просрочен/неверный, 403 — у токена нет прав (награды!)
       err.needsRelogin = res.status === 401 || res.status === 403;

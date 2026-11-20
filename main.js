@@ -139,29 +139,64 @@ const LOGIN_TARGETS = {
   },
   donatex: {
     // External token лежит в кабинете: Настройки → API и доступ.
-    // Открываем сразу эту страницу и забираем токен из localStorage/страницы.
+    // Просто открыть страницу мало — токен в HTML не лежит, кабинет тянет его
+    // запросом. Поэтому: перехватываем ответы кабинета и подсматриваем токен
+    // в запросах самого кабинета (он ходит в API с этим токеном).
     url: 'https://donatex.gg/dashboard/settings/api',
     done: /donatex\.gg\/dashboard/,
     grab: async (ses) => {
-      const cookies = await ses.cookies.get({ domain: '.donatex.gg' });
-      const jar = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
-      if (!jar) return null;
-      // 1. пробуем найти токен прямо в localStorage кабинета
+      // 1) перехват: собираем всё, что кабинет отправляет в заголовках/адресах
       try {
-        const ls = await ses.executeJavaScript('JSON.stringify(Object.entries(localStorage).filter(([k,v]) => /token|api|external/i.test(k) || /^ey[A-Za-z0-9._-]{20,}$/.test(String(v))))');
-        const pairs = JSON.parse(ls || '[]');
-        const found = pairs.map(([, v]) => String(v)).find((v) => /^[\w.~-]{24,}$/.test(v) && !/^\{/.test(v));
-        if (found) return { token: found, source: 'кабинет (localStorage)' };
-      } catch { /* переходим ко второму способу */ }
-      // 2. пробуем запросить токен у самого кабинета
+        const found = await ses.executeJavaScript(`(() => {
+          const out = [];
+          // уже сделанные запросы
+          try {
+            for (const e of performance.getEntriesByType('resource')) {
+              if (!/donatex\.gg\/api/i.test(e.name)) continue;
+              out.push(e.name);
+            }
+          } catch (e) {}
+          // запросы, которые пойдут дальше
+          if (!window.__shHooked) {
+            window.__shHooked = true;
+            const orig = window.fetch;
+            window.fetch = function (...args) {
+              try {
+                const u = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+                const h = (args[1] && args[1].headers) || {};
+                window.__shSeen = window.__shSeen || [];
+                window.__shSeen.push(u + ' | ' + JSON.stringify(h));
+              } catch (e) {}
+              return orig.apply(this, args);
+            };
+            const xo = XMLHttpRequest.prototype.setRequestHeader;
+            XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+              try {
+                window.__shSeen = window.__shSeen || [];
+                window.__shSeen.push('xhr:' + k + '=' + v);
+              } catch (e) {}
+              return xo.apply(this, arguments);
+            };
+          }
+          return JSON.stringify({ресурсы: out.slice(-40), перехвачено: (window.__shSeen||[]).slice(-40)});
+        })()`);
+        const data = JSON.parse(found || '{}');
+        const pool = [...(data.ресурсы || []), ...(data.перехвачено || [])].join('\n');
+        // external token: длинная строка латиницы/цифр
+        const m = pool.match(/(?:access_token|token|external[_-]?token)["'=:\s]+([A-Za-z0-9._~-]{24,})/i)
+             || pool.match(/[?&](?:access_token|token)=([A-Za-z0-9._~-]{24,})/i);
+        if (m) return { token: m[1], source: 'перехват запросов кабинета' };
+      } catch { /* идём дальше */ }
+
+      // 2) прямой запрос профиля с cookie кабинета — в ответе бывает токен
       try {
-        for (const path of ['/api/v1/user/external-token', '/api/v1/user/api-token']) {
-          const r = await ses.executeJavaScript(`fetch('https://donatex.gg${path}', {credentials:'include'}).then(r => r.ok ? r.text() : '').catch(() => '')`);
-          const m = String(r || '').match(/[A-Za-z0-9._~-]{24,}/);
-          if (m) return { token: m[0], source: 'кабинет (запрос токена)' };
-        }
-      } catch { /* ниже — fallback */ }
-      // 3. ничего не вышло — просим вставить руками
+        const r = await ses.executeJavaScript(`fetch('https://donatex.gg/api/v1/user/me', {credentials:'include'})
+          .then(r => r.ok ? r.text() : '').catch(() => '')`);
+        const m = String(r || '').match(/"?(?:token|externalToken|apiToken)"?\s*:\s*"([A-Za-z0-9._~-]{24,})"/i);
+        if (m) return { token: m[1], source: 'ответ кабинета' };
+      } catch { /* ниже — ручной путь */ }
+
+      // 3) не вышло — пусть страница останется открытой, токен вставим руками
       return null;
     },
   },
@@ -231,7 +266,7 @@ async function openLoginWindow(platform) {
       const url = loginWin.webContents.getURL();
       // для Twitch/Kick/YouTube ждём, пока страница уйдёт со страницы логина
       if (!target.done.test(url) && !/donationalerts|donatex|donatepay/.test(platform)) return;
-      const payload = { platform, ...got, done: true };
+      const payload = { platform, ...got, done: true, source: got.source || 'автоматически' };
       if (win && !win.isDestroyed()) win.webContents.send('login-result', payload);
       loginWin.close();
     } catch { /* ignore */ }
@@ -241,9 +276,17 @@ async function openLoginWindow(platform) {
   loginWin.webContents.on('did-navigate-in-page', tryGrab);
   loginWin.webContents.on('did-finish-load', () => setTimeout(tryGrab, 1200));
 
+  // Закрытие руками = «не вышло». Сообщаем в панель причину, чтобы она
+  // предложила вставить токен, а не делала вид, что всё хорошо.
   loginWin.on('closed', () => {
     loginWin = null;
-    if (win && !win.isDestroyed()) win.webContents.send('login-result', { platform: loginPlatform, cancelled: true });
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('login-result', {
+        platform: loginPlatform,
+        cancelled: true,
+        reason: 'не удалось забрать токен автоматически',
+      });
+    }
     loginPlatform = null;
   });
 
