@@ -1417,6 +1417,40 @@
     finishLogin(key, looksCookie ? { cookie: val } : { token: val });
   }
 
+  /**
+   * Вход в Twitch токеном — путь без окна входа, а значит и без 2FA.
+   * Токен нужен с правом channel:read:redemptions, иначе награды не работают.
+   */
+  async function loginTwitchByToken() {
+    const token = await SH.ask({
+      title: 'Вход в Twitch по токену',
+      hint: 'Подойдёт токен с правом channel:read:redemptions — без него награды за баллы не работают. '
+        + 'Как получить — в подсказке под этой кнопкой в чате поддержки.',
+      placeholder: 'вставьте токен (можно с oauth: или без)',
+      multiline: true,
+      okText: 'Войти',
+    });
+    if (!token) return;
+
+    try {
+      const res = await SH.api('/api/twitch/login', { method: 'POST', body: { token: token.trim() } });
+      const scopes = (res.scopes || []);
+      const hasRewards = scopes.includes('channel:read:redemptions');
+      SH.toast(`Twitch: вошли как ${res.login}`, 'ok');
+      if (!hasRewards) {
+        SH.toast(
+          'У этого токена НЕТ права на награды. Награды за баллы работать не будут. '
+          + `Выданы права: ${scopes.join(', ') || 'никаких'}`,
+          'err',
+        );
+      }
+      await loadState();
+      renderSettings();
+    } catch (err) {
+      SH.toast(`Twitch: ${err.message}`, 'err');
+    }
+  }
+
   function renderAccounts(host) {
     const rows = ACCOUNTS.map((a) => {
       const st = accountStatus(a.key);
@@ -1428,6 +1462,7 @@
             <small>${st.on ? `подключено${st.who ? ` · ${esc(st.who)}` : ''}` : esc(a.hint)}</small>
           </div>
           <button class="btn tiny" data-login="${a.key}">${st.on ? 'Перевойти' : 'Войти'}</button>
+          ${a.key === 'twitch' ? `<button class="btn ghost tiny" data-token="twitch">Вставить токен</button>` : ''}
           ${st.on ? `<button class="btn ghost tiny" data-logout="${a.key}">Выйти</button>` : ''}
         </div>`;
     }).join('');
@@ -1445,6 +1480,12 @@
 
     host.querySelectorAll('[data-login]').forEach((btn) => {
       btn.addEventListener('click', () => doLogin(btn.dataset.login));
+    });
+
+    // Twitch: вход токеном. Нужен, когда окно входа недоступно (2FA)
+    // или когда кнопка не смогла забрать токен с нужными правами.
+    host.querySelectorAll('[data-token]').forEach((btn) => {
+      btn.addEventListener('click', () => loginTwitchByToken());
     });
     host.querySelectorAll('[data-logout]').forEach((btn) => {
       btn.addEventListener('click', async () => {

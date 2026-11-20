@@ -22,7 +22,7 @@ class YouTubeAdapter {
   start() {
     const liveId = String(this.cfg().liveId || '').trim();
     if (!liveId) {
-      this.status('idle', liveId ? 'YouTube выключен в настройках' : 'Не указан ID/sttranca трансляции');
+      this.status('idle', liveId ? 'YouTube выключен в настройках' : 'Не указан ID/ссылка трансляции');
       return;
     }
     this.stop();

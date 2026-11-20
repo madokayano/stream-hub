@@ -81,11 +81,38 @@ class PointsRewards {
         if (this.cfg.rewardId) {
           this.reward = { id: this.cfg.rewardId, title: this.cfg.rewardTitle };
         } else {
-          const list = await this.twitch.listRewards().catch(() => []);
-          const found = list.find(
-            (r) => r.title.toLowerCase() === String(this.cfg.rewardTitle || 'Заказать трек').toLowerCase(),
-          );
-          if (!found) { this.busy = false; return; } // ещё не создана — ничего не делаем
+          // Награду не создаём и не выбираем автоматически по названию —
+          // сначала пробуем по id, если он сохранён (кнопка «Использовать»).
+          // Если ничего нет — говорим об этом ВСЛУХ, чтобы не выглядело как поломка.
+          let list = [];
+          let listErr = null;
+          try {
+            list = await this.twitch.listRewards();
+          } catch (err) {
+            listErr = err;
+          }
+          if (listErr) {
+            this.busy = false;
+            if (this.warned !== listErr.message) {
+              this.warned = listErr.message;
+              this.logger.warn(`[rewards] не могу прочитать награды канала: ${listErr.message}`);
+            }
+            return;
+          }
+          const wanted = String(this.cfg.rewardTitle || 'Заказать трек').toLowerCase();
+          const found = list.find((r) => r.title.toLowerCase() === wanted);
+          if (!found) {
+            this.busy = false;
+            if (this.warned !== 'not-found') {
+              this.warned = 'not-found';
+              this.logger.info(
+                `[rewards] награды канала: ${list.length} шт. Ни одна не называется «${this.cfg.rewardTitle || 'Заказать трек'}» `
+                + `(${list.map((r) => r.title).join(', ') || 'список пуст'}). `
+                + 'Откройте «Баллы» → «Показать награды канала» → «Использовать» у нужной.',
+              );
+            }
+            return;
+          }
           this.reward = found;
           this.state.updateConfig({ twitchRewards: { rewardId: found.id } });
         }

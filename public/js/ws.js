@@ -76,6 +76,45 @@
   };
 
   const toastSeen = new Map();
+  /**
+   * Простое окно ввода: используется там, где window.prompt недоступен
+   * (в Electron он заблокирован). Возвращает введённый текст или null.
+   */
+  SH.ask = function ask({ title = 'Значение', hint = '', placeholder = '', multiline = false, okText = 'Сохранить' }) {
+    return new Promise((resolve) => {
+      const back = document.createElement('div');
+      back.className = 'ask-back';
+      back.innerHTML = `
+        <div class="ask-box">
+          <h3>${SH.esc(title)}</h3>
+          ${hint ? `<p class="muted small">${SH.esc(hint)}</p>` : ''}
+          ${multiline
+            ? `<textarea class="inp ask-inp" rows="3" placeholder="${SH.esc(placeholder)}"></textarea>`
+            : `<input class="inp ask-inp" placeholder="${SH.esc(placeholder)}">`}
+          <div class="ask-actions">
+            <button class="btn ghost" data-no>Отмена</button>
+            <button class="btn" data-yes>${SH.esc(okText)}</button>
+          </div>
+        </div>`;
+      document.body.appendChild(back);
+      const inp = back.querySelector('.ask-inp');
+      inp.focus();
+
+      const close = (val) => { back.remove(); resolve(val); };
+      back.querySelector('[data-no]').addEventListener('click', () => close(null));
+      back.querySelector('[data-yes]').addEventListener('click', () => {
+        const v = inp.value.trim();
+        if (!v) { inp.focus(); return; }
+        close(v);
+      });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !multiline) back.querySelector('[data-yes]').click();
+        if (e.key === 'Escape') close(null);
+      });
+      back.addEventListener('click', (e) => { if (e.target === back) close(null); });
+    });
+  };
+
   SH.toast = function toast(text, kind = '') {
     const host = document.getElementById('toasts');
     if (!host) return;
