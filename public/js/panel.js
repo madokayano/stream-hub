@@ -91,13 +91,20 @@
     renderFilters();
   }
 
+  /** Безопасно записать текст: если элемента нет — молча пропустить. */
+  function txt(sel, text) {
+    const el = $(sel);
+    if (el) el.textContent = text;
+    return el;
+  }
+
   function renderUrls() {
-    $('#urlDonate').textContent = S.urls.overlayDonate || '—';
-    $('#urlClips').textContent = S.urls.overlayClips || '—';
-    $('#brandSub').textContent = location.host;
+    txt('#urlDonate', S.urls.overlayDonate || '—');
+    txt('#urlClips', S.urls.overlayClips || '—');
+    txt('#brandSub', location.host);
     const cmd = S.config?.points;
     if (cmd) {
-      $('#cmdList').textContent = [cmd.commandTrack, cmd.commandClip, cmd.commandPoints, cmd.commandQueue, cmd.commandSkip, cmd.commandTop].join(' · ');
+      txt('#cmdList', [cmd.commandTrack, cmd.commandClip, cmd.commandPoints, cmd.commandQueue, cmd.commandSkip, cmd.commandTop].join(' · '));
     }
   }
 
@@ -1276,23 +1283,26 @@
       </div>`).join('');
 
     const dxGroup = $('.sgroup[data-group="Донаты"]');
-    if (dxGroup) {
+    // проверяем ещё и DonateX-поля: без них группа есть, а кнопок нет
+    if (dxGroup && !$('#btnDxProfile')) {
       dxGroup.insertAdjacentHTML('beforeend', `
         <div class="hint" style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn ghost tiny" id="btnDxProfile">Проверить токен DonateX</button>
           <button class="btn ghost tiny" id="btnDxTest">Тестовый донат DonateX</button>
         </div>
         <div class="hint" id="dxOut"></div>`);
-      $('#btnDxProfile').addEventListener('click', async () => {
+      document.getElementById('btnDxProfile')?.addEventListener('click', async () => {
         const out = $('#dxOut');
+        if (!out) return;
         out.textContent = 'проверяю…';
         try {
           const { profile } = await SH.api('/api/donatex/profile');
           out.innerHTML = `<span style="color:#8be86a">токен рабочий</span> · ${esc(profile.username || profile.name || profile.channelName || 'канал подключён')}`;
         } catch (err) { out.innerHTML = `<span style="color:#ff5d6c">${esc(err.message)}</span>`; }
       });
-      $('#btnDxTest').addEventListener('click', async () => {
+      document.getElementById('btnDxTest')?.addEventListener('click', async () => {
         const out = $('#dxOut');
+        if (!out) return;
         out.textContent = 'отправляю…';
         try {
           await SH.api('/api/donatex/test', { method: 'POST', body: { username: 'Тестер', amount: 100, message: 'Проверка Stream Hub' } });

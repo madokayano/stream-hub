@@ -595,3 +595,10 @@ input[type="range"] { accent-color: #a970ff; width: 100%; }
   border: 1px dashed rgba(169, 112, 255, .35); border-radius: 10px;
   background: #0b0c12; width: 420px; height: 120px;
 }
+
+/* ── Страховка вёрстки ──────────────────────────────────────────────────────
+   .main — flex-контейнер с несколькими .view. Неактивные .view скрыты,
+   активный должен занимать всю ширину и скроллиться сам по себе.
+   Без min-width:0 и min-height:0 flex-элемент не сжимается и «уезжает». */
+.main { min-width: 0; min-height: 0; }
+.view { flex: 1 1 auto; min-width: 0; min-height: 0; }
