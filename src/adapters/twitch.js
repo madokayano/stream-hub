@@ -79,6 +79,7 @@ class TwitchAdapter {
 
     this.client.on('connected', () => {
       this.connected = true;
+      this.retryCount = 0;
       this.status('connected', `Подключён к #${channel}${id ? '' : ' (анонимно)'}`);
     });
     this.client.on('error', (err) => {
@@ -120,6 +121,15 @@ class TwitchAdapter {
       this.bus.emitEvent('event', { platform: 'twitch', kind: 'sub', user, method });
     });
 
+    // Предохранитель: tmi.js сам переподключается, плюс наш автоповтор —
+    // вместе они давали десятки попыток в секунду. Не чаще раза в 15 с.
+    const now = Date.now();
+    if (now - (this.lastTry || 0) < 15000) {
+      this.logger.info('[twitch] подключение уже идёт, подожду');
+      return;
+    }
+    this.lastTry = now;
+
     this.client.connect().catch((err) => {
       const why = reasonOf(err);
       // «Unable to connect» — это не причина, а следствие. Объясняем по-человечески.
@@ -131,10 +141,14 @@ class TwitchAdapter {
       this.status('error', `Чат не подключён: ${human}`);
       // повторяем сами, чтобы не заставлять нажимать «Войти» заново
       clearTimeout(this.retryTimer);
+      // 30 с, 60 с, 120 с, дальше 120 с — не долбим Twitch каждую секунду
+      this.retryCount = Math.min((this.retryCount || 0) + 1, 4);
+      const wait = Math.min(30000 * this.retryCount, 120000);
       this.retryTimer = setTimeout(() => {
-        this.logger.info('[twitch] повторяю подключение к чату');
+        this.logger.info(`[twitch] повторяю подключение к чату (попытка ${this.retryCount})`);
+        this.lastTry = 0;   // разрешаем новую попытку
         this.start();
-      }, 60000);
+      }, wait);
     });
   }
 
@@ -435,22 +449,50 @@ class TwitchAdapter {
     if (this.helixUser) return this.helixUser;
     await this.ensureIdentity();
     const ownId = this.state.twitchAuth.userId || '';
+    const channel = String(this.cfg().channel || '').trim().toLowerCase().replace(/^#/, '');
 
+    // ── 1. По логину из настроек (самый частый случай) ───────────────────
+    // ВАЖНО: раньше первым шёл userId из токена, и если токен был от другого
+    // аккаунта (или старый), награды запрашивались не у того канала.
+    if (channel) {
+      const viaLogin = await this.helix('users', { query: { login: channel } }).catch(() => null);
+      if (viaLogin?.data?.[0]) {
+
+        // ловушка: токен не даёт доступ к наградам чужого канала
+        if (ownId && String(viaLogin.data[0].id) !== String(ownId)) {
+          this.logger.warn(
+            `[twitch] канал в настройках «${channel}», но токен выдан для другого аккаунта. `
+            + 'Награды за баллы будут недоступны — войдите токеном именно этого канала.',
+          );
+          this.channelMismatch = true;
+        }
+        return (this.helixUser = viaLogin.data[0]);
+      }
+    }
+
+    // ── 2. По userId из токена (если канал в настройках пуст) ────────────
     if (ownId) {
       const viaId = await this.helix('users', { query: { id: ownId } }).catch(() => null);
       if (viaId?.data?.[0]) return (this.helixUser = viaId.data[0]);
     }
 
-    const channel = String(this.cfg().channel || '').trim().toLowerCase().replace(/^#/, '');
-    if (channel) {
-      const viaLogin = await this.helix('users', { query: { login: channel } }).catch(() => null);
-      if (viaLogin?.data?.[0]) return (this.helixUser = viaLogin.data[0]);
+    // ── 3. Понятная причина, ПО КАКОМУ шагу упало ───────────────────────
+    const hasToken = Boolean(this.accessToken);
+    const hasClient = Boolean(this.clientId);
+    if (!hasToken) {
+      throw new Error('Нет токена Twitch. Настройки → «Вставить токен».');
     }
-
-    throw new Error(
-      `Не удалось определить канал Twitch. В настройках указан «${this.cfg().channel || 'пусто'}» — `
-      + 'проверьте логин канала или войдите в Twitch заново',
-    );
+    if (!hasClient) {
+      throw new Error('Twitch не сообщил Client-Id по токену. Скопируйте токен заново.');
+    }
+    if (channel) {
+      throw new Error(
+        `Twitch не нашёл канал «${channel}». Проверьте написание логина в настройках — `
+        + `это должно быть имя из адреса twitch.tv/<логин>, без пробелов. Сейчас в отладке: `
+        + `токен ${ownId ? 'есть' : 'без userId'}, канал «${channel}».`,
+      );
+    }
+    throw new Error('Не указан канал Twitch. Впишите логин в Настройки → Twitch → Канал.');
   }
 
   async createClip({ withDelay = false } = {}) {

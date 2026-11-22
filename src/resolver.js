@@ -336,7 +336,10 @@ class Resolver {
         const direct = await this.viaYtdlp(url, 'yandex');
         return { ...direct, source: 'yandex', note: 'играет напрямую из Яндекс.Музыки' };
       } catch (err) {
-        this.logger.warn(`[tracks] Яндекс.Музыка напрямую не вышла: ${err.message} — ищу на YouTube`);
+        const why = /NoneType|subscriptable/i.test(String(err.message))
+          ? 'нужен вход в аккаунт Яндекс.Музыки'
+          : err.message;
+        this.logger.warn(`[tracks] Яндекс.Музыка напрямую не вышла (${why}) — ищу на YouTube`);
       }
     }
 

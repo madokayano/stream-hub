@@ -325,7 +325,7 @@ class DonationHub {
     if (!token) throw new Error('Не указан токен DonateX');
     const res = await fetch(`${this.cfg().donateX?.baseUrl || 'https://donatex.gg/api'}/v1/test-donation`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${this.cleanToken(token)}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, amount, currency: 'RUB', message }),
     });
     if (!res.ok) throw new Error(`DonateX ${res.status}`);
@@ -333,8 +333,21 @@ class DonationHub {
   }
 
   /** Профиль канала — быстрая проверка, что токен живой */
+  /**
+   * Токен DonateX часто копируют из кабинета вместе с переводом строки,
+   * кавычками или пробелом в конце. Node на таком падает с
+   * «Invalid character in header content» — чистим перед отправкой.
+   */
+  cleanToken(raw) {
+    return String(raw || '')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')  // невидимые символы
+      .replace(/^["'`\s]+|["'`\s]+$/g, '')      // кавычки и пробелы по краям
+      .replace(/^Bearer\s+/i, '')                // если вставили «Bearer ...»
+      .trim();
+  }
+
   async donateXProfile() {
-    const token = String(this.cfg().donateX?.token || '').trim();
+    const token = this.cleanToken(this.cfg().donateX?.token);
     if (!token) throw new Error('Не указан токен DonateX');
     const res = await fetch(`${this.cfg().donateX?.baseUrl || 'https://donatex.gg/api'}/v1/user/me`, {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
