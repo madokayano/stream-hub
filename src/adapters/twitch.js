@@ -122,12 +122,26 @@ class TwitchAdapter {
 
     this.client.connect().catch((err) => {
       const why = reasonOf(err);
-      this.logger.error(`[twitch] подключение не удалось: ${why}`);
-      this.status('error', `Чат не подключён: ${why}`);
+      // «Unable to connect» — это не причина, а следствие. Объясняем по-человечески.
+      const human = /unable to connect|ENOTFOUND|ETIMEDOUT|ECONNREFUSED/i.test(why)
+        ? 'Twitch не отвечает: проверьте интернет или блокировку (VPN/anti-DPI). '
+          + 'Повторю сам через минуту.'
+        : why;
+      this.logger.error(`[twitch] подключение не удалось: ${human}`);
+      this.status('error', `Чат не подключён: ${human}`);
+      // повторяем сами, чтобы не заставлять нажимать «Войти» заново
+      clearTimeout(this.retryTimer);
+      this.retryTimer = setTimeout(() => {
+        this.logger.info('[twitch] повторяю подключение к чату');
+        this.start();
+      }, 60000);
     });
   }
 
   stop() {
+    // отменяем запланированный повтор, чтобы не было нескольких подключений
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     if (this.client) {
       try { this.client.disconnect(); } catch { /* ignore */ }
       this.client = null;

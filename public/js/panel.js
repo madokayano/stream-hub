@@ -1138,26 +1138,6 @@
       </div>`).join('');
   }
 
-  function initPoints() {
-    // Своих баллов больше нет — начисление вручную убрано.
-    // Всё, что осталось: показать баллы канала Twitch (их считает Twitch).
-    const form = $('#pointsForm');
-    if (!form) return;
-
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      try {
-        await SH.api('/api/points', {
-          method: 'POST',
-          body: { platform: $('#ptPlatform').value, user: $('#ptUser').value.trim(), amount: Number($('#ptAmount').value) },
-        });
-        const { top } = await SH.api('/api/points');
-        S.pointsTop = top; renderPoints();
-        SH.toast('Баллы начислены', 'ok');
-      } catch (err) { SH.toast(err.message, 'err'); }
-    });
-  }
-
   // ── настройки ────────────────────────────────────────────────────────────
   const SCHEMA = [
     {
@@ -1508,9 +1488,17 @@
     });
   }
 
-  /** Приём результата из окна входа Electron */
+  /**
+   * Приём результата из окна входа Electron.
+   * ВАЖНО: подписка создаётся один раз за всё время работы панели.
+   * Раньше она создавалась при каждой перерисовке настроек и не отписывалась —
+   * отсюда пачки одинаковых сообщений «×13» на одно действие.
+   */
+  let loginBridgeOn = false;
   function initLoginBridge() {
     if (!window.HubLogin?.available) return;
+    if (loginBridgeOn) return;
+    loginBridgeOn = true;
     window.HubLogin.onResult((payload) => {
       if (!payload) return;
       if (payload.cancelled) {
@@ -1772,7 +1760,6 @@
   initTracks();
   initDonations();
   initClips();
-  initPoints();
   initSettings();
   initOverlays();
 

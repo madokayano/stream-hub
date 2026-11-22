@@ -257,17 +257,23 @@ async function openLoginWindow(platform) {
 
   loginWin.loadURL(target.url);
 
+  let grabbed = false;   // токен уже отдан — второй раз не отдаём
+  let closedByUs = false; // окно закрыли мы сами, а не пользователь
+
   const tryGrab = async () => {
+    if (grabbed || closedByUs) return;
     if (!loginWin || loginWin.isDestroyed()) return;
     try {
       const ses = session.fromPartition(part);
       const got = await target.grab(ses);
       if (!got) return;
+      grabbed = true;
       const url = loginWin.webContents.getURL();
       // для Twitch/Kick/YouTube ждём, пока страница уйдёт со страницы логина
       if (!target.done.test(url) && !/donationalerts|donatex|donatepay/.test(platform)) return;
       const payload = { platform, ...got, done: true, source: got.source || 'автоматически' };
       if (win && !win.isDestroyed()) win.webContents.send('login-result', payload);
+      closedByUs = true;
       loginWin.close();
     } catch { /* ignore */ }
   };
@@ -280,6 +286,8 @@ async function openLoginWindow(platform) {
   // предложила вставить токен, а не делала вид, что всё хорошо.
   loginWin.on('closed', () => {
     loginWin = null;
+    // если мы только что сами отдали токен и закрыли окно — сообщать нечего
+    if (closedByUs || grabbed) { loginPlatform = null; return; }
     if (win && !win.isDestroyed()) {
       win.webContents.send('login-result', {
         platform: loginPlatform,
