@@ -83,17 +83,50 @@
   function setPaused(flag) {
     if (!element) return;
     if (isYT) {
-      try {
-        element.contentWindow.postMessage(JSON.stringify({
-          event: 'command', func: flag ? 'pauseVideo' : 'playVideo', args: [],
-        }), '*');
-      } catch { /* ignore */ }
+      // YouTube теряет первое сообщение, если плеер ещё не готов.
+      // Поэтому при продолжении повторяем play + возвращаемся на место.
+      const send = () => {
+        try {
+          const w = element.contentWindow;
+          if (flag) {
+            w.postMessage(JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }), '*');
+          } else {
+            w.postMessage(JSON.stringify({ event: 'command', func: 'seekTo', args: [lastPos, true] }), '*');
+            w.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*');
+          }
+        } catch { /* ignore */ }
+      };
+      send();
+      if (!flag) {
+        // ещё две попытки: 400 мс и 1.2 с — на случай, если плеер просыпается
+        setTimeout(send, 400);
+        setTimeout(send, 1200);
+      }
       return;
     }
     try {
       if (flag) element.pause?.();
       else element.play?.();
     } catch { /* ignore */ }
+  }
+
+  // Где мы остановились. Нужно, чтобы после паузы/перезапуска OBS
+  // продолжить с того же места, а не с начала.
+  let lastPos = 0;
+  let posTimer = null;
+
+  /** true, если позиция действительно известна (а не «0 по умолчанию») */
+  function posKnown() {
+    if (!element) return false;
+    if (isYT) return lastPos > 0.5;
+    return Number.isFinite(element.currentTime) && element.currentTime > 0.3;
+  }
+
+  /** Сколько прошло времени у текущего трека */
+  function currentPos() {
+    if (!element) return 0;
+    if (isYT) return lastPos;
+    return Number.isFinite(element.currentTime) ? element.currentTime : 0;
   }
 
   /** Перемотка (секунды) для video/audio. Для iframe YouTube — через API. */
@@ -147,6 +180,8 @@
 
   function cleanup() {
     clearTimeout(failsafe);
+    clearInterval(posTimer);
+    posTimer = null;
     if (splitEl) { try { splitEl.pause?.(); splitEl.src = ''; splitEl.remove?.(); } catch {} splitEl = null; }
     if (element) {
       try { element.pause?.(); } catch {}
@@ -252,6 +287,7 @@
 
   function playEmbed(track, embedUrl) {
     cleanup();
+    lastPos = 0;  // новый трек — позиция начинается с нуля
     const iframe = document.createElement('iframe');
     const url = embedUrl || track.embedUrl;
     isYT = /youtube|youtu\.be/.test(url);
@@ -265,14 +301,42 @@
     armFailsafe(track);
     setTimeout(applyVolume, 1500);
     setTimeout(applyVolume, 3500);
+
+    // если OBS перезапустился на середине трека — продолжаем с того же места
+    try {
+      const same = localStorage.getItem('sh_last_track') === track.id;
+      const pos = Number(localStorage.getItem('sh_last_pos') || 0);
+      if (same && pos > 3) {
+        setTimeout(() => setSeek(pos), 2500);
+        setTimeout(() => setSeek(pos), 4500);
+      }
+    } catch { /* ignore */ }
     if (isYT) {
       // слушаем события YouTube IFrame API
       window.onmessage = (e) => {
         try {
           const data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
           if (data?.event === 'onStateChange' && data.info === 0) ended(track.id);
+          // YouTube присылает текущее время — запоминаем его для продолжения
+          if (data?.event === 'infoDelivery' && data.info) {
+            if (Number.isFinite(data.info.currentTime)) lastPos = data.info.currentTime;
+            if (Number.isFinite(data.info.duration) && !track.duration) track.duration = data.info.duration;
+          }
         } catch {}
       };
+
+      // раз в секунду спрашиваем время напрямую — надёжнее, чем ждать событий
+      clearInterval(posTimer);
+      posTimer = setInterval(() => {
+        try {
+          element.contentWindow.postMessage(
+            JSON.stringify({ event: 'command', func: 'getCurrentTime', args: [] }), '*',
+          );
+          element.contentWindow.postMessage(
+            JSON.stringify({ event: 'listening', id: 1 }), '*',
+          );
+        } catch { /* ignore */ }
+      }, 1000);
       const send = () => {
         try {
           // подписываемся на события: без этого YouTube не шлёт «трек закончился»,
@@ -291,6 +355,16 @@
       failsafe = setTimeout(() => ended(track.id), ((track.duration || 300) + 20) * 1000);
     }
   }
+
+  // Позиция трека переживает перезапуск OBS: помним id трека и секунду
+  window.addEventListener('beforeunload', () => {
+    try {
+      if (current?.id && posKnown()) {
+        localStorage.setItem('sh_last_track', current.id);
+        localStorage.setItem('sh_last_pos', String(currentPos()));
+      }
+    } catch { /* ignore */ }
+  });
 
   // Начальная громкость из ядра (применяется и при перезапуске OBS)
   fetch('/api/player/volume').then((r) => r.json()).then((d) => {
@@ -322,9 +396,14 @@
     // тот же трек: обрабатываем паузу и перемотку
     if (typeof snap.paused === 'boolean') setPaused(snap.paused);
     if (Number.isFinite(snap.elapsed)) {
-      const drift = Math.abs((element?.currentTime ?? 0) - snap.elapsed);
-      // перематываем только при заметном расхождении (ручная перемотка), не на каждом тике
-      if (drift > 3) setSeek(snap.elapsed);
+      const have = currentPos();
+      // Если позиция ещё неизвестна (плеер только проснулся), перематывать
+      // нельзя — именно это и отправляло видео в начало.
+      if (posKnown() || !snap.paused) {
+        const drift = Math.abs(have - snap.elapsed);
+        // перематываем только при заметном расхождении (ручная перемотка)
+        if (drift > 3) setSeek(snap.elapsed);
+      }
     }
   });
 })();

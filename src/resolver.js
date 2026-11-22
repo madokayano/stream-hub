@@ -100,7 +100,10 @@ class Resolver {
     if (/soundcloud\.com/i.test(url)) return 'soundcloud';
     if (/open\.spotify\.com|spotify\.link/i.test(url)) return 'spotify';
     if (/music\.yandex\.(ru|com)|yandex\.ru\/music/i.test(url)) return 'yandex';
-    if (/vk\.(com|ru)\/.*(audio|music)|vkmusic|music\.vk\.com/i.test(url)) return 'vk';
+    // ВК Музыка: vk.com/audio, music.vk.com, плюс режим плеера vk.com/audio?act=...&audio=...
+    // и короткие адреса вида vk.com/audio2001913224_128913224
+    if (/vk\.(com|ru)\//i.test(url) && /audio|music|act=play/i.test(url)) return 'vk';
+    if (/vkmusic|music\.vk\.com/i.test(url)) return 'vk';
     if (/deezer\.com|music\.apple\.com|tidal\.com/i.test(url)) return 'other';
     if (/^(?!https?:)/i.test(url)) return 'file';
     return 'other';
@@ -296,16 +299,34 @@ class Resolver {
     } catch { /* страница могла не открыться — идём по имени из ссылки */ }
 
     if (!meta.title) {
-      // запасной вариант: имя из адреса
-      const slug = decodeURIComponent(url.split('/').filter(Boolean).pop() || '')
-        .replace(/[-_+]/g, ' ').replace(/\?.*$/, '').trim();
-      meta.title = slug || null;
+      // Запасной вариант: имя из адреса.
+      // ВАЖНО: у ВК в ссылке лежит id трека (audio2001913224_128913224) —
+      // это НЕ название. Раньше такой id уходил в поиск как «песня»,
+      // отсюда сообщение «Не нашли «audio 2001913224 128913224»».
+      const tail = decodeURIComponent(url.split('/').filter(Boolean).pop() || '').replace(/\?.*$/, '');
+      const isVkId = /^audio\d+_\d+$/i.test(tail) || /^\d+_\d+$/.test(tail);
+      if (!isVkId) {
+        meta.title = tail.replace(/[-_+]/g, ' ').trim() || null;
+      }
+    }
+    // Если названия нет и взять его неоткуда — не выдумываем запрос,
+    // а просим вставить нормальную ссылку или написать название.
+    if (!meta.title || /^audio\d+_\d+$/i.test(String(meta.title))) {
+      throw new Error(
+        `${Resolver.serviceName(kind)}: в этой ссылке только номер трека, названия в ней нет. `
+        + 'Откройте трек в ВК и скопируйте ссылку из адресной строки (или нажмите «Поделиться → Скопировать ссылку»). '
+        + 'Ещё проще — напишите «исполнитель — название».',
+      );
     }
     if (!meta.title) throw new Error('Не удалось узнать название трека по ссылке');
 
     await this.detectYtdlp();
     if (!this.ytdlp) {
-      throw new Error(`Это ${Resolver.serviceName(kind)}: нужен yt-dlp. Нажмите «Скачать yt-dlp» на вкладке «Треки»`);
+      throw new Error(
+        `Это ${Resolver.serviceName(kind)}. Программа не умеет играть оттуда напрямую, `
+        + 'поэтому ищет этот трек на YouTube — а для поиска нужен yt-dlp. '
+        + 'Нажмите «Скачать yt-dlp» на вкладке «Треки» или вставьте ссылку на YouTube.',
+      );
     }
 
     // Яндекс.Музыку yt-dlp умеет читать напрямую (yandexmusic:track).
