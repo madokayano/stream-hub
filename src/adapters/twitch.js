@@ -80,7 +80,14 @@ class TwitchAdapter {
     this.client.on('connected', () => {
       this.connected = true;
       this.retryCount = 0;
-      this.status('connected', `Подключён к #${channel}${id ? '' : ' (анонимно)'}`);
+      const anon = !id;
+      this.status('connected', `Подключён к #${channel}${anon ? ' (анонимно)' : ''}`);
+      if (anon) {
+        this.logger.warn(
+          '[twitch] чат подключён БЕЗ входа — только чтение. Команды, отправка сообщений и награды не работают. '
+          + 'Настройки → Twitch → «Вставить токен».',
+        );
+      }
     });
     this.client.on('error', (err) => {
       const why = reasonOf(err);
@@ -197,9 +204,15 @@ class TwitchAdapter {
     return String(raw).replace(/^oauth:/i, '').replace(/^bearer\s+/i, '').trim();
   }
 
-  /** Токен для записи в чат: сначала отдельный токен бота, потом общий. */
+  /**
+   * Токен для чата.
+   * ВАЖНО: это НЕ то же самое, что токен для наград (Helix).
+   * Если пользователь вошёл кнопкой, сюда попадает cookie-токен — его прав
+   * хватает на чат. Для наград нужен отдельный токен с
+   * channel:read:redemptions, он хранится в twitchAuth через «Вставить токен».
+   */
   get chatToken() {
-    return this.cfg().oauth || this.state.twitchAuth.accessToken || this.cfg().userOauth || '';
+    return this.cfg().oauth || this.cfg().userOauth || this.state.twitchAuth.accessToken || '';
   }
 
   /**

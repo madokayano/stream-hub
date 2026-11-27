@@ -34,6 +34,15 @@ class PointsRewards {
       this.logger.info('[rewards] награды за баллы выключены');
       return;
     }
+    // Если токена для наград нет — незачем опрашивать каждые 12 секунд
+    const token = this.twitch?.accessToken;
+    if (!token) {
+      this.logger.warn(
+        '[rewards] заказ за баллы включён, но токена Twitch нет — награды не проверить. '
+        + 'Настройки → Twitch → «Вставить токен» (нужно право channel:read:redemptions).',
+      );
+      return;
+    }
     // первый проход — сразу, дальше по таймеру
     this.tick();
     const sec = Math.max(5, Number(this.cfg.pollSeconds) || 12);

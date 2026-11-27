@@ -845,6 +845,10 @@ function createApp({ demo = false } = {}) {
         ? String(state.config.twitch?.channel || '').toLowerCase().replace(/^#/, '') === own.login.toLowerCase()
         : null,
       баллы_канала: 'начисляет Twitch, программа только списывает через награды',
+      чат: {
+        подключён: Boolean(twitch.connected),
+        анонимно: Boolean(twitch.connected && !twitch.state?.twitchAuth?.accessToken),
+      },
       свои_баллы: Boolean(state.config.points?.enabled),
       выбранная_награда: выбранная,
     });
