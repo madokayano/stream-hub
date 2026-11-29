@@ -4,13 +4,17 @@ release/
 dist/
 
 # пользовательские данные (токены, баллы, лог клипов) — не публикуем!
+# config.json содержит токены и машинные пути — в репозитории только пример.
 data/*.json
-!data/config.example.json
+data/*.log
+data/*.txt
 data/music/
+!data/config.example.json
 
 # мусор
 *.log
 .DS_Store
+desktop.ini
 Thumbs.db
 __pycache__/
 .vscode/

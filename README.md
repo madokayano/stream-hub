@@ -1,6 +1,6 @@
 # Stream Hub
 
-[![build](https://github.com/madokayano/stream-hub/actions/workflows/build.yml/badge.svg)](https://github.com/madokayano/stream-hub/actions/workflows/build.yml)
+[![build](https://github.com/madokayano/stream-hub/actions/workflows/main.yml/badge.svg)](https://github.com/madokayano/stream-hub/actions/workflows/main.yml)
 [![ci](https://github.com/madokayano/stream-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/madokayano/stream-hub/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/madokayano/stream-hub)](https://github.com/madokayano/stream-hub/releases)
 [![license](https://img.shields.io/github/license/madokayano/stream-hub)](LICENSE)
@@ -11,12 +11,15 @@
 
 ## ⬇️ Готовые сборки
 
-В папке `release/`:
+В разделе **[Releases](https://github.com/madokayano/stream-hub/releases)** (последняя версия — всегда сверху):
 
 | Файл | Что это |
 |---|---|
-| **StreamHub-Setup-<версия>.exe** (86 МБ) | установщик для Windows 10/11 x64 — обычная установка, ярлыки на рабочем столе и в меню «Пуск», удаление через «Программы и компоненты» |
-| **StreamHub-<версия>-portable.exe** (79 МБ) | портативная версия: один файл, без установки. Данные (`data/`) создаются рядом с .exe — можно носить на флешке |
+| **StreamHub-Setup-<версия>.exe** (~81 МБ) | установщик для Windows 10/11 x64 — обычная установка, ярлыки на рабочем столе и в меню «Пуск», удаление через «Программы и компоненты» |
+| **StreamHub-<версия>-portable.exe** (~75 МБ) | портативная версия: один файл, без установки. Данные (`data/`) создаются рядом с .exe — можно носить на флешке |
+
+Собираются автоматически в GitHub Actions при пуше тега `v*` — вручную ничего запускать не нужно.
+Локальная сборка (`npm run dist`) по-прежнему складывает файлы в `release/`, но эта папка в git не попадает.
 
 **Чем портативная отличается:** не ставится в систему, не создаёт ярлыков и записей в реестре.
 Первый запуск распаковывает приложение в `%TEMP%\StreamHub` (это нормально), а конфиг, баллы и клипы

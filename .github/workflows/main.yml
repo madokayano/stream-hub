@@ -44,6 +44,8 @@ jobs:
           path: |
             release/*.exe
           if-no-files-found: warn
+          # артефакты по 156 МБ быстро съедали квоту хранилища GitHub
+          retention-days: 3
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
