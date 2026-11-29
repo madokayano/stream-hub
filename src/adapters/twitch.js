@@ -42,6 +42,64 @@ class TwitchAdapter {
     return value.startsWith('oauth:') ? value : `oauth:${value}`;
   }
 
+  /**
+   * Права, без которых не работают награды и клипы.
+   * ВАЖНО: cookie auth-token из окна «Войти» и права на чат (chat:read/chat:edit)
+   * награды НЕ дают — нужны именно channel:manage:redemptions и
+   * channel:read:redemptions, а их выдаёт только OAuth-приложение Twitch.
+   */
+  static REWARD_SCOPES = ['channel:read:redemptions', 'channel:manage:redemptions'];
+
+  /** Есть ли у токена права на награды (по списку scopes из validate) */
+  static hasRewardScopes(scopes) {
+    return TwitchAdapter.REWARD_SCOPES.every((s) => (scopes || []).includes(s));
+  }
+
+  /**
+   * Меняет просроченный access token на новый (если сохранён refresh token).
+   * Без этого токен «жил» 60 дней и потом молча ломался: награды и клипы
+   * переставали работать, а панель не понимала, почему.
+   */
+  async refreshAccessToken() {
+    const auth = this.state.twitchAuth || {};
+    if (!auth.refreshToken) return false;
+    const clientId = auth.clientId || this.cfg().clientId;
+    const clientSecret = this.cfg().clientSecret || auth.clientSecret;
+    if (!clientId || !clientSecret) return false;
+
+    try {
+      const body = new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: auth.refreshToken,
+        client_id: clientId,
+        client_secret: clientSecret,
+      });
+      const res = await fetch('https://id.twitch.tv/oauth2/token', { method: 'POST', body });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.access_token) {
+        // refresh истёк или отозван — нужен повторный вход
+        this.logger.warn(`[twitch] токен не обновился: ${json.message || res.status}. Нужен повторный вход`);
+        return false;
+      }
+      this.state.saveTwitchAuth({
+        accessToken: json.access_token,
+        refreshToken: json.refresh_token || auth.refreshToken,
+        expiresAt: Date.now() + (Number(json.expires_in) || 0) * 1000,
+      });
+      this.logger.info('[twitch] access token обновлён автоматически');
+      return true;
+    } catch (err) {
+      this.logger.warn(`[twitch] не смог обновить токен: ${err.message}`);
+      return false;
+    }
+  }
+
+  /** Истечёт ли токен в ближайшие сутки (тогда обновляем заранее) */
+  get tokenExpiringSoon() {
+    const exp = Number(this.state.twitchAuth?.expiresAt) || 0;
+    return exp > 0 && exp - Date.now() < 24 * 60 * 60 * 1000;
+  }
+
   identity() {
     const { username, channel } = this.cfg();
     const oauth = this.normalizeOauth(this.chatToken);
@@ -277,23 +335,39 @@ class TwitchAdapter {
   async helix(pathname, { method = 'GET', body, query } = {}) {
     await this.ensureIdentity();
     if (!this.accessToken || !this.clientId) throw new Error('Нет OAuth-токена Twitch (нужен вход через Twitch)');
+
+    // токен истекает — обновляем заранее, не дожидаясь 401
+    if (this.tokenExpiringSoon) await this.refreshAccessToken();
+
     const url = new URL(`https://api.twitch.tv/helix/${pathname}`);
     for (const [k, v] of Object.entries(query || {})) if (v !== undefined) url.searchParams.set(k, v);
-    const res = await fetch(url, {
+
+    const call = (token) => fetch(url, {
       method,
       headers: {
         'Client-Id': this.clientId,
-        Authorization: `Bearer ${this.accessToken}`,
+        Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
       body: body ? JSON.stringify(body) : undefined,
     });
+
+    let res = await call(this.accessToken);
+    // 401 = токен просрочен. Если есть refresh token — меняем и повторяем один раз.
+    if (res.status === 401 && await this.refreshAccessToken()) {
+      res = await call(this.accessToken);
+    }
     const json = await res.json().catch(() => ({}));
     if (!res.ok) {
       const detail = json.message || json.error || '';
       let text;
       if (res.status === 401) {
         text = 'Twitch не принял токен (401). Войдите в Twitch заново — Настройки → Вход в аккаунты';
+      } else if (res.status === 403) {
+        // самая частая причина: токен из окна входа (cookie) — у него нет прав на награды
+        text = 'У токена нет прав на награды (403). Нужен вход через «Войти (награды)» — '
+          + 'права channel:read:redemptions + channel:manage:redemptions. '
+          + 'Обычная кнопка «Войти» даёт только права на чат.';
       } else if (res.status === 404) {
         text = `Twitch не нашёл данные (404) в ${pathname}. `
           + 'Обычно это значит: канал не партнёр/аффилиат, либо неверно определён канал';

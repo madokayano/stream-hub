@@ -540,6 +540,22 @@
         return;
       }
 
+      // Награды требуют OAuth-прав: cookie из обычного «Войти» их не даёт.
+      // Показываем это прямо в статусе, иначе выглядит как «сломалось».
+      if (st.scopesKnown && !st.rewardsReady) {
+        pill.textContent = 'нужен вход с правами на награды';
+        pill.classList.remove('ok');
+        const out = $('#rewardOut');
+        if (out && !out.textContent.trim()) {
+          out.textContent = 'Чат работает, но награды создать нельзя: '
+            + (st.scopes && st.scopes.length
+              ? `в токене нет channel:manage:redemptions (выданы: ${st.scopes.join(', ')})`
+              : 'у токена нет прав (это cookie от сайта)')
+            + '. Нажмите «Войти (награды)» в блоке «Вход в аккаунты».';
+        }
+        return;
+      }
+
       // спрашиваем Twitch, есть ли права на награды — без гаданий
       try {
         const chk = await SH.api('/api/rewards/check');
@@ -1153,6 +1169,10 @@
         { path: 'twitch.enabled', label: 'Включить', type: 'bool' },
         { path: 'twitch.channel', label: 'Канал', hint: 'логин, без # — подставится сам после входа' },
         { path: 'twitch.username', label: 'Бот-аккаунт (логин)', hint: 'необязательно: второй аккаунт для ответов' },
+        // награды за баллы живут только на OAuth-приложении: cookie из окна
+        // «Войти» прав на награды не даёт никогда
+        { path: 'twitch.clientId', label: 'Client ID (для наград)', hint: 'dev.twitch.tv/console/apps → Register Your Application' },
+        { path: 'twitch.clientSecret', label: 'Client Secret (для наград)', type: 'password', hint: 'нужен, чтобы токен наград продлевался сам' },
       ],
     },
     {
@@ -1421,6 +1441,47 @@
    * Вход в Twitch токеном — путь без окна входа, а значит и без 2FA.
    * Токен нужен с правом channel:read:redemptions, иначе награды не работают.
    */
+  /**
+   * Вход «с наградами». Открывает страницу согласия Twitch, где видно, какие
+   * права запрашиваются. Лечит главную проблему: cookie из окна «Войти»
+   * наград не даёт, а без channel:manage:redemptions их нельзя создать.
+   */
+  async function authorizeTwitch() {
+    try {
+      const res = await SH.api('/api/twitch/authorize', { method: 'POST' });
+      const w = window.open(res.url, 'twitch-auth', 'width=560,height=780');
+      if (!w) {
+        // всплывающее окно заблокировано — показываем ссылку
+        SH.toast('Не удалось открыть окно — скопируйте ссылку из подсказки ниже', 'err');
+        const out = $('#rewardOut');
+        if (out) out.innerHTML = `<a href="${SH.esc(res.url)}" target="_blank" rel="noreferrer">Открыть страницу входа Twitch</a>`;
+        return;
+      }
+      SH.toast('Подтвердите доступ в открывшемся окне Twitch', 'ok');
+      // ждём, когда вход завершится, и обновляем состояние
+      const timer = setInterval(async () => {
+        if (w.closed) {
+          clearInterval(timer);
+          await loadState();
+          renderSettings();
+          SH.toast('Проверяю права на награды…', 'ok');
+          return;
+        }
+      }, 700);
+    } catch (err) {
+      // самая частая причина — нет Client ID/Secret: показываем точную инструкцию
+      SH.toast(err.message, 'err');
+      const out = $('#rewardOut');
+      if (out) {
+        out.innerHTML = 'Нужно один раз создать OAuth-приложение: '
+          + '<a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noreferrer">dev.twitch.tv/console/apps</a>'
+          + ' → Register Your Application, OAuth Redirect URL = '
+          + `<code>http://localhost:${location.port || 4555}/api/twitch/callback</code>`
+          + ', затем вставьте Client ID и Client Secret в настройках Twitch выше.';
+      }
+    }
+  }
+
   async function loginTwitchByToken() {
     const token = await SH.ask({
       title: 'Вход в Twitch по токену',
@@ -1462,7 +1523,8 @@
             <small>${st.on ? `подключено${st.who ? ` · ${esc(st.who)}` : ''}` : esc(a.hint)}</small>
           </div>
           <button class="btn tiny" data-login="${a.key}">${st.on ? 'Перевойти' : 'Войти'}</button>
-          ${a.key === 'twitch' ? `<button class="btn ghost tiny" data-token="twitch">Вставить токен</button>` : ''}
+          ${a.key === 'twitch' ? `<button class="btn tiny" data-authorize="twitch" title="Вход через OAuth: даёт права на награды и клипы">Войти (награды)</button>
+            <button class="btn ghost tiny" data-token="twitch">Вставить токен</button>` : ''}
           ${st.on ? `<button class="btn ghost tiny" data-logout="${a.key}">Выйти</button>` : ''}
         </div>`;
     }).join('');
@@ -1486,6 +1548,11 @@
     // или когда кнопка не смогла забрать токен с нужными правами.
     host.querySelectorAll('[data-token]').forEach((btn) => {
       btn.addEventListener('click', () => loginTwitchByToken());
+    });
+    // «Войти (награды)»: вход через OAuth-приложение — единственный способ
+    // получить права на награды. Обычное окно «Войти» даёт только чат.
+    host.querySelectorAll('[data-authorize]').forEach((btn) => {
+      btn.addEventListener('click', () => authorizeTwitch());
     });
     host.querySelectorAll('[data-logout]').forEach((btn) => {
       btn.addEventListener('click', async () => {

@@ -288,6 +288,10 @@ function createApp({ demo = false } = {}) {
         accessToken: token.replace(/^oauth:/, ''),
         clientId: info.clientId || '',
         userId: info.userId || '',
+        login: info.login || '',
+        scopes: info.scopes || [],
+        // срок жизни токена: по нему включается автопродление
+        expiresAt: info.expiresIn ? Date.now() + Number(info.expiresIn) * 1000 : 0,
       });
     }
 
@@ -295,13 +299,20 @@ function createApp({ demo = false } = {}) {
     twitch.stop(); twitch.start();
     setTimeout(() => { try { twitch.start(); } catch {} }, 600);
 
+    const scopes = info.scopes || [];
+    const rewardsReady = TwitchAdapter.hasRewardScopes(scopes);
     ok(res, {
       login: info.login,
       userId: info.userId,
-      scopes: info.scopes,
+      scopes,
       role,
       channel: state.config.twitch.channel,
       username: state.config.twitch.username,
+      // interface shouldn't guess: сразу говорим, хватает ли прав на награды
+      rewardsReady,
+      rewardsHint: rewardsReady ? '' : (scopes.length === 0
+        ? 'Этот токен без прав (cookie от сайта) — награды и клипы работать не будут'
+        : 'В токене нет channel:manage:redemptions — создать награду не получится'),
     });
   }));
 
@@ -396,7 +407,12 @@ function createApp({ demo = false } = {}) {
     const p = String(req.params.platform || '').toLowerCase();
     if (p === 'twitch') {
       state.updateConfig({ twitch: { oauth: '', userOauth: '' } });
-      state.saveTwitchAuth({ accessToken: '', clientId: '', userId: '' });
+      // ВАЖНО: раньше refreshToken и expiresAt оставались — после «Выйти»
+      // токен продолжал обновляться сам, и доступ фактически не пропадал.
+      state.saveTwitchAuth({
+        accessToken: '', refreshToken: '', expiresAt: 0, scopes: [],
+        clientId: '', userId: '', login: '',
+      });
       twitch.stop();
     } else if (p === 'kick') {
       state.updateConfig({ kick: { sessionToken: '', xsrf: '' } });
@@ -767,9 +783,20 @@ function createApp({ demo = false } = {}) {
     ok(res, { user, platform, points: next });
   }));
 
-  // ── OAuth Twitch (PKCE-free public client flow, implicit для простоты) ────
+  // ── OAuth Twitch: вход по коду с НУЖНЫМИ правами ─────────────────────────
   let oauthState = null;
   const redirectUri = (port) => `http://localhost:${port}/api/twitch/callback`;
+
+  /**
+   * Права, которые реально нужны программе.
+   * ВАЖНО: раньше запрашивался только channel:read:redemptions — читать награды
+   * можно, а СОЗДАТЬ и ОТМЕТИТЬ выполненной нельзя (для этого нужно
+   * channel:manage:redemptions). Из-за этого «Создать награду» падало с 403.
+   */
+  const TWITCH_SCOPES = [
+    'chat:read', 'chat:edit', 'clips:edit',
+    'channel:read:redemptions', 'channel:manage:redemptions',
+  ].join(' ');
 
   app.get('/api/twitch/oauth-url', (req, res) => {
     const clientId = state.config.twitch.clientId;
@@ -779,10 +806,48 @@ function createApp({ demo = false } = {}) {
     url.searchParams.set('client_id', clientId);
     url.searchParams.set('redirect_uri', redirectUri(state.config.port));
     url.searchParams.set('response_type', 'code');
-    url.searchParams.set('scope', 'chat:read chat:edit clips:edit channel:read:redemptions');
+    url.searchParams.set('scope', TWITCH_SCOPES);
     url.searchParams.set('state', oauthState);
     ok(res, { url: url.toString() });
   });
+
+  /**
+   * Вход «с наградами» одним нажатием.
+   *
+   * Почему нужен отдельный вход: окно «Войти» забирает cookie auth-token.
+   * Для чата этого хватает, но награды он не даёт НИКОГДА — у cookie нет
+   * scopes. Права на награды выдаёт только OAuth-приложение Twitch.
+   *
+   * Приложения через API создать нельзя, поэтому здесь два случая:
+   *  • Client ID/Secret уже есть в настройках → возвращаем ссылку на согласие;
+   *  • нет → 400 с точной инструкцией (redirect URL подставляем готовый).
+   * Пользователю остаётся один раз вставить ID/Secret, дальше вход в один клик.
+   */
+  app.post('/api/twitch/authorize', wrap(async (req, res) => {
+    const clientId = String(state.config.twitch.clientId || '').trim();
+    const clientSecret = String(state.config.twitch.clientSecret || '').trim();
+    if (!clientId || !clientSecret) {
+      const err = new Error(
+        'Для наград нужно OAuth-приложение Twitch (один раз). Откройте dev.twitch.tv/console/apps → '
+        + 'Register Your Application, в поле OAuth Redirect URL вставьте '
+        + `${redirectUri(state.config.port)} — затем скопируйте Client ID и Client Secret `
+        + 'в Настройки → Twitch. После этого кнопка «Войти (награды)» работает в один клик.',
+      );
+      err.status = 400;
+      err.needsApp = true;
+      err.redirectUri = redirectUri(state.config.port);
+      throw err;
+    }
+
+    oauthState = crypto.randomBytes(8).toString('hex');
+    const url = new URL('https://id.twitch.tv/oauth2/authorize');
+    url.searchParams.set('client_id', clientId);
+    url.searchParams.set('redirect_uri', redirectUri(state.config.port));
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('scope', TWITCH_SCOPES);
+    url.searchParams.set('state', oauthState);
+    ok(res, { url: url.toString(), scopes: TWITCH_SCOPES });
+  }));
 
   app.get('/api/twitch/callback', wrap(async (req, res) => {
     const { code, state: st } = req.query;
@@ -802,16 +867,30 @@ function createApp({ demo = false } = {}) {
       headers: { 'Client-Id': clientId, Authorization: `Bearer ${tokenJson.access_token}` },
     });
     const me = (await meRes.json()).data?.[0];
+    // scopes обязательны: по ним видно, что награды действительно разрешены
+    const info = await twitch.validateToken(tokenJson.access_token).catch(() => null);
     state.saveTwitchAuth({
       accessToken: tokenJson.access_token,
-      refreshToken: tokenJson.refresh_token,
+      refreshToken: tokenJson.refresh_token || '',
       clientId,
       userId: me?.id || '',
       login: me?.login || '',
+      // срок жизни: по нему токен обновляется автоматически, а не «вдруг ломается»
+      expiresAt: Date.now() + (Number(tokenJson.expires_in) || 0) * 1000,
+      scopes: info?.scopes || [],
     });
-    if (me?.display_name) state.updateConfig({ twitch: { channel: me.login } });
+    if (me?.login) state.updateConfig({ twitch: { channel: me.login } });
     twitch.stop(); twitch.start();
-    res.redirect('/?twitch=ok');
+    logger.info(`[twitch] вход по OAuth: ${me?.login || '?'}, права: ${(info?.scopes || []).join(', ') || 'нет'}`);
+    // закрываем окно и показываем результат в панели
+    res.send(`<!doctype html><meta charset="utf-8"><body style="font-family:system-ui;background:#0d0e13;color:#e8eaf2;padding:40px">
+      <h2>Готово — вход в Twitch выполнен</h2>
+      <p>Канал: <b>${me?.login || '?'}</b></p>
+      <p>Права: ${(info?.scopes || []).join(', ') || 'нет'}</p>
+      <p>Награды за баллы: <b style="color:${TwitchAdapter.hasRewardScopes(info?.scopes) ? '#8be86a' : '#ff5d6c'}">
+      ${TwitchAdapter.hasRewardScopes(info?.scopes) ? 'разрешены' : 'НЕ разрешены'}</b></p>
+      <p><a href="/" style="color:#a970ff">вернуться в панель</a></p>
+      <script>setTimeout(()=>{try{window.close()}catch(e){}},1200)</script>`);
   }));
 
   // ── Полоска донатов ──────────────────────────────────────────────────────
@@ -829,7 +908,20 @@ function createApp({ demo = false } = {}) {
   }));
 
   /** Состояние модуля наград */
-  app.get('/api/rewards/status', (req, res) => {
+  app.get('/api/rewards/status', wrap(async (req, res) => {
+    // права из сохранённого входа: панель должна знать заранее, можно ли
+    // создавать награды, а не узнавать это по ошибке 403
+    const auth = state.twitchAuth || {};
+    let scopes = Array.isArray(auth.scopes) ? auth.scopes : [];
+    if (!scopes.length && twitch.accessToken) {
+      // старые установки: scopes не сохранялись — спросим у Twitch один раз
+      const info = await twitch.validateToken(twitch.accessToken).catch(() => null);
+      if (info?.ok) {
+        scopes = info.scopes || [];
+        state.saveTwitchAuth({ scopes });
+      }
+    }
+    const scopesKnown = Boolean(twitch.accessToken);
     ok(res, {
       enabled: Boolean(state.config.twitchRewards?.enabled),
       running: Boolean(rewards.timer),
@@ -838,8 +930,13 @@ function createApp({ demo = false } = {}) {
       rewardCost: state.config.twitchRewards?.rewardCost,
       pollSeconds: state.config.twitchRewards?.pollSeconds,
       twitchReady: Boolean(twitch.accessToken && twitch.clientId),
+      scopesKnown,
+      scopes,
+      rewardsReady: TwitchAdapter.hasRewardScopes(scopes),
+      tokenExpiresAt: Number(auth.expiresAt) || 0,
+      canRefresh: Boolean(auth.refreshToken),
     });
-  });
+  }));
 
   /** Пошагово: где именно ломается создание награды */
   app.get('/api/rewards/diagnose', wrap(async (req, res) => {
