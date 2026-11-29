@@ -160,7 +160,19 @@ class PointsRewards {
         points: Number(r.reward?.cost) || 0,
       });
 
-      await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: false });
+      const ok = await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: false });
+      if (!ok) {
+        // трек уже поставлен, но награду нельзя закрыть без channel:manage:redemptions.
+        // Молчать нельзя: награда останется «в обработке» и зритель не поймёт, что с баллами.
+        this.logger.warn(
+          '[rewards] награда не отмечена выполненной: нужен вход через «Войти (награды)» '
+          + '(право channel:manage:redemptions). Трек в очереди, баллы НЕ возвращены.',
+        );
+        this.bus.emitEvent('bot', {
+          text: `трек от @${user} поставлен, но награду не получается закрыть — нужен вход с правами на награды`,
+          platform: 'twitch',
+        });
+      }
 
       const pos = this.player.current?.id === track.id
         ? 'запускаю'
@@ -172,8 +184,10 @@ class PointsRewards {
       this.logger.info(`[rewards] ${user}: ${track.title}`);
     } catch (err) {
       // не смогли поставить — вернуть баллы
-      await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: true });
-      const text = `@${user}, не получилось добавить трек: ${err.message}. Баллы вернул`;
+      const cancelled = await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: true });
+      const text = cancelled
+        ? `@${user}, не получилось добавить трек: ${err.message}. Баллы вернул`
+        : `@${user}, не получилось добавить трек: ${err.message}. Баллы вернуть не смог — нужен вход с правами на награды`;
       this.bus.emitEvent('bot', { text, platform: 'twitch' });
       if (this.twitch.connected) this.twitch.sendMessage(text);
       this.logger.warn(`[rewards] ${user}: ${err.message}`);

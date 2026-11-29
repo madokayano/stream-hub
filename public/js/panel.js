@@ -1482,6 +1482,54 @@
     }
   }
 
+  /**
+   * «Как получить токен» — для тех, у кого нет доступа к 2FA.
+   *
+   * Проблема: Twitch требует 2FA для регистрации OAuth-приложения, а 2FA
+   * требует телефон, и SMS в Россию блокируются на стороне Twitch.
+   * Поэтому показываем два реальных пути без 2FA и без своего приложения.
+   */
+  function showTokenHelp() {
+    const port = location.port || 4555;
+    const back = document.createElement('div');
+    back.className = 'ask-back';
+    back.innerHTML = `
+      <div class="ask-box" style="max-width:640px">
+        <h3>Токен для наград без 2FA</h3>
+        <p class="muted small">Регистрация OAuth-приложения в Twitch требует 2FA, а 2FA требует
+          телефон (SMS в Россию Twitch блокирует). Эти два способа обходятся без приложения.</p>
+
+        <p><b>Способ 1 — официальная программа Twitch CLI</b> (проще всего, 5 минут)</p>
+        <ol class="muted small" style="margin:0 0 14px 18px;padding:0">
+          <li>Скачайте <a href="https://github.com/twitchdev/twitch-cli/releases" target="_blank" rel="noreferrer">twitch-cli</a> (Windows .exe)</li>
+          <li>В командной строке:</li>
+        </ol>
+        <pre class="ask-inp" style="user-select:all;white-space:pre-wrap">twitch token -u -s "channel:read:redemptions channel:manage:redemptions clips:edit"</pre>
+        <p class="muted small">Откроется браузер, нажмите «Authorize». В консоли появится токен —
+          скопируйте его и нажмите «Вставить токен».</p>
+
+        <p><b>Способ 2 — приложение со своим Client ID</b> (если есть коллега/друг с 2FA)</p>
+        <p class="muted small">Владелец OAuth-приложения может быть другим человеком — награды
+          всё равно будут на вашем канале. Впишите его Client ID/Secret и нажмите «Войти (награды)».</p>
+        <p class="muted small">Redirect URL для его приложения:
+          <code style="user-select:all">http://localhost:${port}/api/twitch/callback</code></p>
+
+        <p class="muted small">Где взять Client ID чужого приложения без создания своего —
+          в <a href="https://twitchapps.com/tmi/" target="_blank" rel="noreferrer">twitchapps.com/tmi</a>
+          (готовый сервис, выдаёт токен для чата). Для наград его прав не хватает, но для чата — работает.</p>
+
+        <div class="ask-actions">
+          <button class="btn ghost" data-no>Закрыть</button>
+          <button class="btn" data-yes>Вставить токен</button>
+        </div>
+      </div>`;
+    document.body.appendChild(back);
+    const close = () => back.remove();
+    back.querySelector('[data-no]').addEventListener('click', close);
+    back.querySelector('[data-yes]').addEventListener('click', () => { close(); loginTwitchByToken(); });
+    back.addEventListener('click', (e) => { if (e.target === back) close(); });
+  }
+
   async function loginTwitchByToken() {
     const token = await SH.ask({
       title: 'Вход в Twitch по токену',
@@ -1524,7 +1572,8 @@
           </div>
           <button class="btn tiny" data-login="${a.key}">${st.on ? 'Перевойти' : 'Войти'}</button>
           ${a.key === 'twitch' ? `<button class="btn tiny" data-authorize="twitch" title="Вход через OAuth: даёт права на награды и клипы">Войти (награды)</button>
-            <button class="btn ghost tiny" data-token="twitch">Вставить токен</button>` : ''}
+            <button class="btn ghost tiny" data-token="twitch">Вставить токен</button>
+            <button class="btn ghost tiny" data-token-help="twitch" title="Как получить токен без 2FA">Как получить токен</button>` : ''}
           ${st.on ? `<button class="btn ghost tiny" data-logout="${a.key}">Выйти</button>` : ''}
         </div>`;
     }).join('');
@@ -1553,6 +1602,9 @@
     // получить права на награды. Обычное окно «Войти» даёт только чат.
     host.querySelectorAll('[data-authorize]').forEach((btn) => {
       btn.addEventListener('click', () => authorizeTwitch());
+    });
+    host.querySelectorAll('[data-token-help]').forEach((btn) => {
+      btn.addEventListener('click', () => showTokenHelp());
     });
     host.querySelectorAll('[data-logout]').forEach((btn) => {
       btn.addEventListener('click', async () => {
