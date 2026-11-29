@@ -10,7 +10,7 @@
 // Только настоящие клипы. Обычные ссылки YouTube/SoundCloud — это треки,
 // они уходят в музыкальную очередь, а не в клип-алерт.
 const CLIP_HOSTS = [
-  { re: /clips\.twitch\.tv\/([\w-]+)/i, platform: 'twitch', id: 1 },
+  { re: /clips\.twitch\.tv\/([\w-]+)/i, platform: 'twitch', id: 1, isTwitchHost: true },
   { re: /twitch\.tv\/[\w-]+\/clip\/([\w-]+)/i, platform: 'twitch', id: 1 },
   { re: /kick\.com\/[\w-]+\?clip=clip_([\w-]+)/i, platform: 'kick', id: 1 },
   { re: /kick\.com\/[\w-]+\/clips\/clip_([\w-]+)/i, platform: 'kick', id: 1 },
@@ -34,6 +34,10 @@ class ClipService {
       const m = raw.match(host.re);
       if (!m) continue;
       const id = m[host.id];
+      // ВАЖНО: ссылка вида twitch.tv/КАНАЛ/clips (и /videos, /about) —
+      // это страница канала, а не клип. Раньше «clips» из неё принималось
+      // за id клипа, и в эфир уходил пустой клип. Пропускаем такие адреса.
+      if (host.isTwitchHost && /^(clips|videos|about|schedule|chat|directory)$/i.test(id)) continue;
       const start = raw.indexOf(m[0]);
       const url = /^https?:/i.test(m[0]) ? m[0] : `https://${m[0]}`;
       return { platform: host.platform, id, url, raw: raw.slice(Math.max(0, start), start + 200).split(/\s+/)[0] };
@@ -58,7 +62,8 @@ class ClipService {
     return this.play(found, { user, platform, via: source });
   }
 
-  async play(parsed, { user, platform, via }) {
+  async play(parsed, { user, platform, via, clipId }) {
+    const clipIdFinal = clipId || parsed.id;
     let meta = { title: null, thumb: null, duration: null };
     if (parsed.platform === 'twitch' && this.twitch?.accessToken) {
       try {
@@ -83,7 +88,7 @@ class ClipService {
       via: via || 'donation',
       createdAt: Date.now(),
       isClip: true,
-      clipId: parsed.id,
+      clipId: clipIdFinal,
     };
     // Клип идёт первым в очереди и по умолчанию перебивает текущий трек:
     // донат на клип должен выйти в эфир сразу, а не через 4 минуты.
@@ -98,7 +103,7 @@ class ClipService {
       }
     }
     const record = {
-      id: track.id, clipId: parsed.id, url: parsed.url, platform: parsed.platform,
+      id: track.id, clipId: clipIdFinal, url: parsed.url, platform: parsed.platform,
       user, via, title: track.title, thumb: track.thumb, ts: Date.now(),
     };
     this.state.addClip(record);
@@ -132,8 +137,10 @@ class ClipService {
     }
     this.lastAutoAt = now;
     const clip = await this.twitch.createClip();
+    // Важно: id созданного клипа НЕ равен id записи (track.id = clip-xxxx).
+    // Без clipId оверлей клипов не знает, что показывать, и молчит.
     return this.play({ platform: 'twitch', id: clip.id, url: clip.url, raw: clip.url }, {
-      user, platform, via: 'command',
+      user, platform, via: 'command', clipId: clip.id,
     });
   }
 }

@@ -1117,8 +1117,16 @@
       const btn = e.currentTarget;
       btn.disabled = true; btn.textContent = 'Создаю…';
       try {
-        await SH.api('/api/clips/create', { method: 'POST', body: { user: 'стример' } });
-        SH.toast('Клип создан', 'ok');
+        const res = await SH.api('/api/clips/create', { method: 'POST', body: { user: 'стример' } });
+        if (res.player) { S.player = res.player; renderPlayer(); renderQueue(); }
+        const clipId = res.clip?.clipId;
+        const prev = $('#clipPreview');
+        if (clipId && prev) {
+          prev.innerHTML = `<iframe src="https://clips.twitch.tv/embed?clip=${encodeURIComponent(clipId)}&parent=${location.hostname}&autoplay=false" allowfullscreen></iframe>`;
+        } else if (prev) {
+          prev.innerHTML = `<div style="text-align:center">🎬<br><small>${esc(res.clip?.title || 'Клип создан')}</small></div>`;
+        }
+        SH.toast(clipId ? `Клип ${clipId} создан и ушёл в эфир` : 'Клип создан', 'ok');
       } catch (err) { SH.toast(err.message, 'err'); }
       finally { btn.disabled = false; btn.textContent = 'Сделать клип'; }
     });

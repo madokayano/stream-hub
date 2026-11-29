@@ -122,6 +122,26 @@ class TrackQueue {
     return track;
   }
 
+  /** Вернуться к предыдущему треку (из истории). Текущий возвращается в начало очереди. */
+  prev() {
+    if (!this.history.length) return null;
+    const last = this.history.shift();
+    if (this.current) {
+      // отыгранный текущий — назад в очередь первым, чтобы не потерялся
+      this.queue.unshift({ ...this.current, finishedAt: undefined, elapsed: undefined });
+    }
+    const track = { ...last };
+    delete track.finishedAt;
+    delete track.elapsed;
+    this.current = track;
+    this.startedAt = Date.now();
+    this.paused = false;
+    this.pausedAt = null;
+    this.broadcast();
+    this.bus.emitEvent('track-started', track);
+    return track;
+  }
+
   remove(id) {
     const idx = this.queue.findIndex((t) => t.id === id);
     if (idx === -1) return false;

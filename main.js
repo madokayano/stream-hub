@@ -209,15 +209,6 @@ const LOGIN_TARGETS = {
       return t ? { token: t.value } : null;
     },
   },
-  donatex: {
-    url: 'https://donatex.gg/',
-    done: /donatex\.gg\/(?:dashboard|$|profile)/,
-    grab: async (ses) => {
-      const cookies = await ses.cookies.get({ domain: '.donatex.gg' });
-      const t = cookies.find((c) => /token|session|auth/i.test(c.name) && c.value.length > 20);
-      return t ? { token: t.value } : null;
-    },
-  },
   donatepay: {
     url: 'https://donatepay.ru/',
     done: /donatepay\.ru\/(?:dashboard|$)/,

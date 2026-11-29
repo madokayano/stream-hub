@@ -112,9 +112,14 @@ const DEFAULT_CONFIG = {
     maxDurationSec: 600,
     autoplay: true,
   },
-  /** совместимость со старыми сборками */
+  /**
+   * Клипы. Раньше здесь стояло autoCreate: false, а в сохранённом config.json
+   * (и в панели) было true — поэтому кнопка «Сделать клип» и команда !clip
+   * на чистой установке падали с «Авто-создание клипов выключено».
+   * По умолчанию включено — это то, что ожидается от панели.
+   */
   clips: {
-    autoCreate: false,
+    autoCreate: true,
     fromDonation: true,
     interrupt: true,
     cooldownSec: 0,

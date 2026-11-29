@@ -49,29 +49,35 @@ class KickAdapter {
   }
 
   connectPusher(slug) {
+    // закрываем предыдущий сокет и сразу «забываем» его: обработчик close
+    // сравнивает сокет с текущим и на старом ничего не переподключает
     this.stop(true);
-    this.ws = new WebSocket(PUSHER_URL, { headers: { 'User-Agent': 'Mozilla/5.0 stream-hub' } });
+    const ws = new WebSocket(PUSHER_URL, { headers: { 'User-Agent': 'Mozilla/5.0 stream-hub' } });
+    this.ws = ws;
 
-    this.ws.on('open', () => {
+    ws.on('open', () => {
+      if (this.ws !== ws) return;
       this.connected = true;
       this.status('connected', `Чат Kick подключён (${slug})`);
       this.pingTimer = setInterval(() => this.send({ event: 'pusher:ping', data: {} }), 120000);
       this.subscribe();
     });
 
-    this.ws.on('message', (raw) => this.handleMessage(raw.toString()));
+    ws.on('message', (raw) => this.handleMessage(raw.toString()));
 
-    this.ws.on('close', () => {
+    ws.on('close', () => {
+      // старый сокет (уже заменён или закрыт намеренно) — молча выходим
+      if (this.ws !== ws) return;
+      this.ws = null;
       this.connected = false;
       clearInterval(this.pingTimer);
       this.pingTimer = null;
-      if (!this.stopping) {
-        this.status('reconnecting', 'Kick: переподключение через 10 с');
-        this.reconnectTimer = setTimeout(() => this.start(), 10000);
-      }
+      this.status('reconnecting', 'Kick: переподключение через 10 с');
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = setTimeout(() => this.start(), 10000);
     });
 
-    this.ws.on('error', (err) => this.status('error', `Kick WS: ${err.message}`));
+    ws.on('error', (err) => this.status('error', `Kick WS: ${err.message}`));
   }
 
   send(obj) {
@@ -130,12 +136,15 @@ class KickAdapter {
   }
 
   stop(silent) {
+    // ВАЖНО: флаг «это мы сами закрыли сокет» нужен обработчику 'close',
+    // который вызывается АСИНХРОННО. Раньше его сбрасывали сразу же, и
+    // штатное отключение (например, при перезапуске адаптеров) планировало
+    // лишнее переподключение — два сокета на один канал.
     this.stopping = silent === true;
     clearInterval(this.pingTimer);
     clearTimeout(this.reconnectTimer);
     if (this.ws) { try { this.ws.close(); } catch { /* ignore */ } this.ws = null; }
     this.connected = false;
-    this.stopping = false;
   }
 
   status(state, message) {

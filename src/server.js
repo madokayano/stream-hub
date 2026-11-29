@@ -156,6 +156,56 @@ function createApp({ demo = false } = {}) {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: true }));
+
+  // Ошибки разбора JSON: по умолчанию Express отдаёт HTML со стектрейсом
+  // (и засоряет журнал). Нам нужен обычный JSON, как у остальных API.
+  app.use((err, req, res, next) => {
+    if (err && (err.type === 'entity.parse.failed' || err instanceof SyntaxError)) {
+      return res.status(400).json({ ok: false, error: 'Некорректный JSON в запросе' });
+    }
+    return next(err);
+  });
+
+  /**
+   * ВАЖНО: /api/state отдаёт токены замаскированными (''/«•••»), а панель
+   * отправляет все поля формы обратно при каждом «Сохранить». Без этой чистки
+   * маска затирала настоящие токены — и после любого сохранения настроек
+   * отваливались донаты, Kick и YouTube. Пустые/маскированные значения
+   * поэтому НЕ применяем, оставляем то, что уже сохранено.
+   */
+  const MASK_RE = /^(•+|•{2,}|•••)$/;
+  function stripMaskedTokens(patch, current) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch;
+    const out = { ...patch };
+    for (const [k, v] of Object.entries(out)) {
+      const cur = current?.[k];
+      if (typeof v === 'string') {
+        if (MASK_RE.test(v.trim()) || (v.trim() === '' && typeof cur === 'string' && cur !== '')) {
+          out[k] = cur ?? '';
+        }
+      } else if (v && typeof v === 'object') {
+        out[k] = stripMaskedTokens(v, cur);
+      }
+    }
+    return out;
+  }
+
+  /** Конфиг для интерфейса: токены и cookie наружу не отдаём, только флаги. */
+  function publicConfig() {
+    const c = JSON.parse(JSON.stringify(state.config));
+    if (c.twitch) { c.twitch.oauth = ''; c.twitch.userOauth = ''; c.twitch.clientSecret = ''; }
+    if (c.youtube) c.youtube.cookie = '';
+    if (c.yandex) c.yandex.cookie = '';
+    if (c.kick) { c.kick.sessionToken = ''; c.kick.xsrf = ''; }
+    if (c.donations) {
+      for (const k of ['donationAlerts', 'donatePay', 'donateX']) {
+        if (c.donations[k]?.token) c.donations[k].token = '•••';
+      }
+      if (c.donations.webhookSecret) c.donations.webhookSecret = '•••';
+    }
+    return c;
+  }
+
   // Статика. Кэш отключён для js/css/html: иначе после обновления версии
   // OBS и браузер продолжают показывать старый интерфейс (это уже мешало).
   app.use(express.static(path.join(__dirname, '..', 'public'), {
@@ -179,19 +229,7 @@ function createApp({ demo = false } = {}) {
 
   // ── состояние / конфиг ───────────────────────────────────────────────────
   app.get('/api/state', (req, res) => ok(res, {
-    config: (() => {
-      // токены наружу не отдаём: интерфейсу достаточно флагов в adapters
-      const c = JSON.parse(JSON.stringify(state.config));
-      if (c.twitch) { c.twitch.oauth = ''; c.twitch.userOauth = ''; c.twitch.clientSecret = ''; }
-      if (c.youtube) c.youtube.cookie = '';
-      if (c.kick) { c.kick.sessionToken = ''; c.kick.xsrf = ''; }
-      if (c.donations) {
-        for (const k of ['donationAlerts', 'donatePay', 'donateX']) {
-          if (c.donations[k]?.token) c.donations[k].token = '•••';
-        }
-      }
-      return c;
-    })(),
+    config: publicConfig(),
     player: player.snapshot(),
     clips: clips.summary(),
     pointsTop: state.topPoints(10),
@@ -221,8 +259,9 @@ function createApp({ demo = false } = {}) {
   }));
 
   app.put('/api/config', wrap(async (req, res) => {
-    state.updateConfig(req.body || {});
-    ok(res, { config: state.config });
+    const patch = stripMaskedTokens(req.body || {}, state.config);
+    state.updateConfig(patch);
+    ok(res, { config: publicConfig() });
   }));
 
   /**
@@ -330,13 +369,6 @@ function createApp({ demo = false } = {}) {
     if (platform === 'donationalerts') {
       if (!token) throw new Error('Не получили токен DonationAlerts из окна входа');
       state.updateConfig({ donations: { donationAlerts: { enabled: true, token } } });
-      donations.stop(); donations.start();
-      return ok(res, { platform });
-    }
-
-    if (platform === 'donatex') {
-      if (!token) throw new Error('Не получили токен DonateX из окна входа');
-      state.updateConfig({ donations: { donateX: { enabled: true, token } } });
       donations.stop(); donations.start();
       return ok(res, { platform });
     }
@@ -559,7 +591,7 @@ function createApp({ demo = false } = {}) {
   }));
 
   app.post('/api/tracks/next', (req, res) => { const t = player.queue; player.next(); ok(res, { player: player.snapshot(), was: t.length }); });
-  app.post('/api/tracks/prev', (req, res) => { ok(res, { player: player.snapshot() }); });
+  app.post('/api/tracks/prev', (req, res) => { const track = player.prev(); ok(res, { player: player.snapshot(), track }); });
   app.post('/api/tracks/pause', (req, res) => { player.pause(req.body?.value); ok(res, { player: player.snapshot() }); });
   app.post('/api/tracks/seek', (req, res) => { player.seek(req.body?.seconds); ok(res, { player: player.snapshot() }); });
   app.post('/api/tracks/clear', (req, res) => { player.clear(); ok(res); });
@@ -969,21 +1001,27 @@ function createApp({ demo = false } = {}) {
    */
   app.get('/api/diagnostics', wrap(async (req, res) => {
     const c = state.config;
+    const ytdlpPath = await player.resolver.detectYtdlp();
     const d = {
       версия: require('../package.json').version,
       система: `${process.platform} ${process.arch} · Node ${process.versions.node}`,
       время: new Date().toISOString(),
       файлы_данных: require('./state').DATA_DIR,
-      ytdlp: { установлен: Boolean((await require('./resolver').findYtdlp?.()) || true), путь: c.tracks?.ytdlpPath || 'авто' },
+      // раньше здесь всегда было «установлен: true» (ошибка в выражении) —
+      // теперь честно проверяем и показываем найденный путь
+      ytdlp: { установлен: Boolean(ytdlpPath), путь: ytdlpPath || c.tracks?.ytdlpPath || 'не найден' },
       входы: {
-        twitch: Boolean(c.twitch?.accessToken),
+        // токен Twitch лежит в twitch-auth.json / twitch.userOauth, а не в config.twitch.accessToken
+        twitch: Boolean(state.twitchAuth?.accessToken || c.twitch?.userOauth || c.twitch?.oauth),
         youtube: Boolean(c.youtube?.cookie),
         yandex: Boolean(c.yandex?.cookie),
         kick: Boolean(c.kick?.sessionToken || c.kick?.cookie),
-        vkplay: Boolean(c.vkplay?.cookie || c.vkplay?.token),
-        donationalerts: Boolean(c.donations?.donationalerts?.token),
-        donatex: Boolean(c.donations?.donatex?.token),
-        donatepay: Boolean(c.donations?.donatepay?.token),
+        vkplay: Boolean(c.vkplay?.cookie || c.vkplay?.token || c.vkplay?.wsUrl),
+        // ключи в конфиге — camelCase (donationAlerts / donatePay / donateX),
+        // раньше писались в нижнем регистре и всегда давали false
+        donationalerts: Boolean(c.donations?.donationAlerts?.token),
+        donatex: Boolean(c.donations?.donateX?.token),
+        donatepay: Boolean(c.donations?.donatePay?.token),
       },
       настройки: {
         платформы_музыки: {
@@ -999,8 +1037,9 @@ function createApp({ demo = false } = {}) {
         макс_качество: c.tracks?.maxVideoHeight,
       },
       очередь: {
-        играет: state.player?.current?.title || null,
-        всего: state.player?.queue?.length || 0,
+        // player живёт в TrackQueue, а не в state — раньше здесь всегда был null/0
+        играет: player.current?.title || null,
+        всего: player.queue?.length || 0,
       },
       ошибки_в_журнале: (() => {
         try {
@@ -1038,4 +1077,33 @@ function createApp({ demo = false } = {}) {
   return { app, server, start, stop, bus, state, player, clips, commands, donations, rewards, LOG_FILE, adapters: { twitch, youtube, kick, vkplay }, logger };
 }
 
-module.exports = { createApp, logger };
+/** Запуск ядра без Electron: используется из `node src/server.js` и standalone.js. */
+function runCli({ demo = false } = {}) {
+  const core = createApp({ demo });
+
+  core.start().catch((err) => {
+    logger.error(`Старт не удался: ${err.message}`);
+    process.exit(1);
+  });
+
+  const shutdown = () => {
+    logger.info('Остановка…');
+    try { core.stop(); } catch { /* ignore */ }
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  process.on('unhandledRejection', (err) => logger.error(`unhandled: ${err?.message || err}`));
+  return core;
+}
+
+module.exports = { createApp, runCli, logger };
+
+/**
+ * `npm run server` (= `node src/server.js`) раньше НЕ запускал сервер:
+ * файл только экспортировал createApp, и команда молча завершалась.
+ * Теперь запуск есть; при `require('./src/server')` (Electron) — тишина.
+ */
+if (require.main === module) {
+  runCli({ demo: process.argv.includes('--demo') });
+}

@@ -369,7 +369,7 @@
   // Начальная громкость из ядра (применяется и при перезапуске OBS)
   fetch('/api/player/volume').then((r) => r.json()).then((d) => {
     if (d && d.ok) {
-      volume = (Number(d.volume) ?? 100) / 100;
+      volume = (Number.isFinite(Number(d.volume)) ? Number(d.volume) : 100) / 100;
       muted = Boolean(d.muted);
       applyVolume();
     }
