@@ -501,17 +501,35 @@ class TwitchAdapter {
    * Забрать НЕВЫПОЛНЕННЫЕ награды (redemptions со статусом UNFULFILLED).
    * Вызывается по таймеру: так работает заказ без команд и без вебхуков.
    */
-  async pendingRedemptions(rewardId) {
+  async pendingRedemptions(rewardId, status = 'UNFULFILLED') {
     const user = await this.resolveBroadcaster();
     const json = await this.helix('channel_points/custom_rewards/redemptions', {
       query: {
         broadcaster_id: user.id,
         reward_id: rewardId,
-        status: 'UNFULFILLED',
+        status,
         first: '20',
       },
     });
     return json.data || [];
+  }
+
+  /**
+   * Новые заказы независимо от того, как устроена награда.
+   *
+   * Зачем: награда с галочкой «Skip Reward Requests Queue» получает статус
+   * FULFILLED СРАЗУ — подтверждать вручную ничего не нужно, но запрос
+   * «покажи UNFULFILLED» её не вернёт. Раньше опрашивался только UNFULFILLED,
+   * поэтому при такой награде заказы терялись все до одного.
+   */
+  async newRedemptions(rewardId) {
+    const [pending, fulfilled] = await Promise.all([
+      this.pendingRedemptions(rewardId, 'UNFULFILLED').catch(() => []),
+      this.pendingRedemptions(rewardId, 'FULFILLED').catch(() => []),
+    ]);
+    return [...pending, ...fulfilled].sort(
+      (a, b) => new Date(a.redeemed_at || 0) - new Date(b.redeemed_at || 0),
+    );
   }
 
   /** Отметить награду выполненной (или отменить и вернуть баллы) */

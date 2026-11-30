@@ -904,7 +904,18 @@ function createApp({ demo = false } = {}) {
   /** Список наград канала в Twitch (чтобы видеть, что уже есть) */
   app.get('/api/rewards', wrap(async (req, res) => {
     const list = await rewards.listRewards();
-    ok(res, { rewards: list });
+    // подсказываем по каждой награде, годится ли она для заказа без прав записи
+    const decorated = list.map((r) => ({
+      ...r,
+      skipQueue: Boolean(r.should_redemptions_skip_request_queue),
+      worksReadOnly: Boolean(r.should_redemptions_skip_request_queue && r.is_user_input_required),
+      hint: !r.is_user_input_required
+        ? 'Включите в кабинете Twitch «Требовать текст от зрителя» — иначе ссылку некуда вписать'
+        : (!r.should_redemptions_skip_request_queue
+          ? 'Включите «Skip Reward Requests Queue» — тогда заказ выполняется сам и права записи не нужны'
+          : ''),
+    }));
+    ok(res, { rewards: decorated });
   }));
 
   /** Состояние модуля наград */

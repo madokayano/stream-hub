@@ -127,7 +127,8 @@ class PointsRewards {
         }
       }
 
-      const list = await this.twitch.pendingRedemptions(this.reward.id);
+      // забираем и UNFULFILLED, и уже FULFILLED (награда с «Skip Queue»)
+      const list = await this.twitch.newRedemptions(this.reward.id);
       for (const r of list) {
         if (this.seen.has(r.id)) continue;
         this.seen.add(r.id);
@@ -160,7 +161,11 @@ class PointsRewards {
         points: Number(r.reward?.cost) || 0,
       });
 
-      const ok = await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: false });
+      // если награда уже FULFILLED (Skip Queue) — закрывать нечего, и это НЕ ошибка
+      const alreadyDone = String(r.status || '').toUpperCase() === 'FULFILLED';
+      const ok = alreadyDone
+        ? true
+        : await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: false });
       if (!ok) {
         // трек уже поставлен, но награду нельзя закрыть без channel:manage:redemptions.
         // Молчать нельзя: награда останется «в обработке» и зритель не поймёт, что с баллами.
@@ -184,6 +189,19 @@ class PointsRewards {
       this.logger.info(`[rewards] ${user}: ${track.title}`);
     } catch (err) {
       // не смогли поставить — вернуть баллы
+      const autoFulfilled = String(r.status || '').toUpperCase() === 'FULFILLED';
+      if (autoFulfilled) {
+        // «Skip Queue» = баллы списаны окончательно, вернуть их может только стример
+        this.logger.warn(
+          `[rewards] ${user}: трек не добавлен, но награда с «Skip Queue» — баллы вернуть нельзя. `
+          + 'Для возврата баллов отключите «Skip Reward Requests Queue» у награды.',
+        );
+        this.bus.emitEvent('bot', {
+          text: `@${user}, не получилось добавить трек: ${err.message}. Награда с «Skip Queue» — баллы верните вручную`,
+          platform: 'twitch',
+        });
+        return;
+      }
       const cancelled = await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: true });
       const text = cancelled
         ? `@${user}, не получилось добавить трек: ${err.message}. Баллы вернул`

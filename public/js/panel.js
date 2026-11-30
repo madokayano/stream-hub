@@ -652,7 +652,7 @@
             <div class="reward-item">
               <span class="ri-cost">${r.cost}</span>
               <span class="ri-name">${esc(r.title)}${r.id === current ? ' <span class="ri-state">· используется</span>' : ''}</span>
-              <span class="ri-state">${r.is_enabled ? 'включена' : 'выключена'} · ${r.is_user_input_required ? 'нужен текст' : 'без текста'}</span>
+              <span class="ri-state">${r.is_enabled ? 'включена' : 'выключена'} · ${r.is_user_input_required ? 'нужен текст' : 'без текста'}${r.skipQueue ? ' · выполн. сразу' : ' · очередь'}</span>
               <button class="btn ghost tiny" data-pick="${r.id}" ${r.id === current ? 'disabled' : ''}>Использовать</button>
             </div>`).join('')
           : '<div class="empty small">наград нет — создайте в кабинете Twitch или нажмите «Создать награду в Twitch»</div>';
@@ -665,6 +665,10 @@
               SH.toast(`Награда «${res.reward.title}» подключена`, 'ok');
               if (!res.требует_текст) {
                 SH.toast('ВАЖНО: в кабинете Twitch включите «Требовать текст от зрителя» — иначе ссылку некуда вписать', 'err');
+              }
+              // без прав записи награда должна выполняться сама, иначе заказы зависнут
+              if (!res.reward.should_redemptions_skip_request_queue) {
+                SH.toast('В кабинете Twitch включите «Skip Reward Requests Queue» — тогда заказ выполняется автоматически и права на управление наградой не нужны', 'err');
               }
               await loadState();
               $('#btnListRewards')?.click();
