@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Stream Hub — мультичат, донаты, треки и клипы для стримера</title>
+<meta name="description" content="Stream Hub — программа для стримера: мультичат Twitch / YouTube / Kick / VK Play, донаты, очередь треков, клипы и OBS-оверлеи. Скачать бесплатно для Windows." />
+<meta property="og:type" content="website" />
+<meta property="og:title" content="Stream Hub — мультичат, донаты, треки и клипы" />
+<meta property="og:description" content="Одна панель управления и OBS-оверлеи: автоматизация «донат или баллы канала → трек или клип в эфире»." />
+<meta property="og:image" content="hero.png" />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎵</text></svg>" />
+<style>
+  :root {
+    --bg: #0b0d14;
+    --panel: #12151f;
+    --panel-2: #171b28;
+    --line: #232838;
+    --text: #e8ebf5;
+    --muted: #9aa2bb;
+    --accent: #a970ff;
+    --accent-2: #4dd4ff;
+    --ok: #4ade80;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent-2); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 20px; }
+
+  /* ── шапка с баннером ─────────────────────────────────────────────────── */
+  header {
+    position: relative;
+    overflow: hidden;
+    border-bottom: 1px solid var(--line);
+  }
+  header .bg {
+    position: absolute; inset: 0;
+    background: url("hero.png") center / cover no-repeat;
+    opacity: .55;
+    filter: saturate(1.1);
+  }
+  header .veil {
+    position: absolute; inset: 0;
+    background: radial-gradient(120% 90% at 50% 0%, rgba(11,13,20,.55), var(--bg) 78%);
+  }
+  header .inner { position: relative; padding: 82px 0 74px; text-align: center; }
+  .logo {
+    display: inline-flex; align-items: center; gap: 10px;
+    font-weight: 700; letter-spacing: .2px; font-size: 15px;
+    color: var(--muted); text-transform: uppercase;
+  }
+  .logo i {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    box-shadow: 0 0 14px rgba(169,112,255,.8);
+  }
+  h1 {
+    font-size: clamp(30px, 5vw, 48px);
+    line-height: 1.15;
+    margin: 18px 0 14px;
+    letter-spacing: -0.5px;
+  }
+  h1 span {
+    background: linear-gradient(100deg, #c9a6ff, #6fe0ff);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .lead { color: var(--muted); font-size: clamp(15px, 2vw, 18px); max-width: 660px; margin: 0 auto 30px; }
+
+  .dl { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 10px;
+    padding: 14px 22px; border-radius: 12px; font-weight: 600; font-size: 15px;
+    border: 1px solid transparent; transition: .18s transform, .18s box-shadow, .18s background;
+  }
+  .btn:hover { text-decoration: none; transform: translateY(-1px); }
+  .btn.primary {
+    background: linear-gradient(120deg, #8b5cf6, #6a5cff);
+    color: #fff;
+    box-shadow: 0 10px 30px -12px rgba(139,92,246,.9);
+  }
+  .btn.primary:hover { box-shadow: 0 14px 34px -12px rgba(139,92,246,1); }
+  .btn.ghost {
+    background: rgba(255,255,255,.05);
+    border-color: var(--line);
+    color: var(--text);
+  }
+  .btn small { display: block; font-weight: 400; font-size: 11.5px; opacity: .8; }
+  .btn-body { display: flex; flex-direction: column; text-align: left; line-height: 1.25; }
+  .meta { margin-top: 16px; color: #6e7691; font-size: 12.5px; }
+
+  /* ── секции ───────────────────────────────────────────────────────────── */
+  section { padding: 60px 0; border-bottom: 1px solid var(--line); }
+  section:last-of-type { border-bottom: none; }
+  h2 { font-size: 24px; margin: 0 0 22px; letter-spacing: -.2px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 18px 18px 16px;
+  }
+  .card b { display: block; margin-bottom: 6px; font-size: 15px; }
+  .card p { margin: 0; color: var(--muted); font-size: 13.5px; }
+  .chip {
+    display: inline-block; font-size: 11px; padding: 3px 9px; border-radius: 999px;
+    background: rgba(169,112,255,.14); color: #c9a6ff; border: 1px solid rgba(169,112,255,.3);
+    margin-bottom: 10px; letter-spacing: .2px; text-transform: uppercase;
+  }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 11px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12.5px; text-transform: uppercase; letter-spacing: .4px; }
+  td code, p code, li code {
+    background: #1b2030; border: 1px solid var(--line); border-radius: 6px;
+    padding: 1px 6px; font-size: 12.5px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  ol, ul { padding-left: 20px; color: var(--muted); }
+  ol li, ul li { margin: 7px 0; }
+  ol li b, ul li b { color: var(--text); }
+
+  .note {
+    background: rgba(77,212,255,.07);
+    border: 1px solid rgba(77,212,255,.25);
+    border-left: 3px solid var(--accent-2);
+    border-radius: 10px; padding: 14px 16px; color: #cfe6f5; font-size: 14px;
+  }
+  .warn {
+    background: rgba(255,184,77,.07);
+    border: 1px solid rgba(255,184,77,.28);
+    border-left: 3px solid #ffb84d;
+    border-radius: 10px; padding: 14px 16px; color: #f2ddc0; font-size: 14px;
+  }
+  footer { padding: 34px 0 54px; color: #6e7691; font-size: 13px; text-align: center; }
+  footer a { color: #8d96b2; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="bg"></div>
+  <div class="veil"></div>
+  <div class="inner wrap">
+    <div class="logo"><i></i> Stream Hub</div>
+    <h1>Мультичат, донаты и музыка<br />в одном окне <span>для стримера</span></h1>
+    <p class="lead">
+      Одна панель управления и OBS-оверлеи. Автоматизация
+      «донат или баллы канала → трек или клип в эфире» — без команд и без ручной работы.
+    </p>
+    <div class="dl">
+      <a class="btn primary" href="https://github.com/madokayano/stream-hub-downloads/releases/latest/download/StreamHub-Setup-latest.exe">
+        ⬇ <span class="btn-body">Установить<small>Windows 10/11 · установщик · 81 МБ</small></span>
+      </a>
+      <a class="btn ghost" href="https://github.com/madokayano/stream-hub-downloads/releases/latest/download/StreamHub-portable-latest.exe">
+        💼 <span class="btn-body">Портативная версия<small>Windows · один файл · 75 МБ</small></span>
+      </a>
+    </div>
+    <div class="meta">Бесплатно · без регистрации · работает локально, данные остаются на вашем ПК</div>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+    <h2>Что внутри</h2>
+    <div class="cards">
+      <div class="card">
+        <span class="chip">чат</span>
+        <b>Мультичат</b>
+        <p>Twitch, YouTube, Kick и VK Play в одном потоке. Фильтры по платформе, подсветка донатов, ответы бота.</p>
+      </div>
+      <div class="card">
+        <span class="chip">деньги</span>
+        <b>Донаты</b>
+        <p>DonationAlerts, DonatePay и DonateX. Донат приходит в оверлей и сразу может заказать трек или клип.</p>
+      </div>
+      <div class="card">
+        <span class="chip">музыка</span>
+        <b>Очередь треков</b>
+        <p>Ссылка на YouTube, SoundCloud, Яндекс.Музыку, ВК Музыку или свой файл. Название, длительность и обложка подтягиваются сами.</p>
+      </div>
+      <div class="card">
+        <span class="chip">баллы</span>
+        <b>Баллы канала Twitch</b>
+        <p>Зритель нажимает награду и вписывает ссылку — трек встаёт в очередь сам. Команды <code>!sr</code> не нужны.</p>
+      </div>
+      <div class="card">
+        <span class="chip">эфир</span>
+        <b>OBS-оверлеи</b>
+        <p>Чат, донаты, «сейчас играет», цель стрима, клипы и плеер. Вставка одной ссылкой в источник «Браузер».</p>
+      </div>
+      <div class="card">
+        <span class="chip">локально</span>
+        <b>Всё на вашем ПК</b>
+        <p>Программа запускает локальное ядро на <code>localhost:4555</code>. Токены и настройки не уходят на сторонние серверы.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Как начать</h2>
+    <ol>
+      <li><b>Скачайте и запустите.</b> Установщик ставит ярлыки; портативная версия — просто один <code>.exe</code>.</li>
+      <li><b>Войдите в аккаунты.</b> Настройки → «Вход в аккаунты» → «Войти». Пароль никуда не передаётся: программа получает только токен, который выдаёт сама платформа.</li>
+      <li><b>Вставьте оверлеи в OBS.</b> Источник «Браузер» → ссылка из панели (например, <code>http://localhost:4555/overlay/chat.html</code>).</li>
+      <li><b>Закажите первый трек.</b> Вкладка «Треки» → ссылка или «исполнитель — название» → «В очередь».</li>
+    </ol>
+    <div class="note" style="margin-top:20px">
+      Нужен только Windows 10/11 x64. Отдельно ничего доустанавливать не требуется — зависимость для поиска треков
+      на YouTube программа скачивает сама одной кнопкой.
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Две версии — в чём разница</h2>
+    <table>
+      <thead>
+        <tr><th>Файл</th><th>Что это</th><th>Когда брать</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>StreamHub-Setup.exe</b></td>
+          <td>Установщик. Ярлык в «Пуске», удаление через «Программы и компоненты».</td>
+          <td>Обычный вариант для одного компьютера.</td>
+        </tr>
+        <tr>
+          <td><b>StreamHub-portable.exe</b></td>
+          <td>Один файл, без установки. Данные лежат в папке <code>data</code> рядом с программой.</td>
+          <td>Флешка, второй ПК, «не хочу следов в системе».</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="warn" style="margin-top:20px">
+      <b>Про SmartScreen.</b> Сборки без цифровой подписи (сертификат не покупался), поэтому Windows может показать
+      «Неизвестный издатель». Нажмите «Подробнее» → «Выполнить в любом случае».
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Требования и ограничения</h2>
+    <div class="grid2">
+      <div class="card">
+        <b>Требования</b>
+        <p>Windows 10/11 x64 · ~250 МБ на диске · интернет для чата и донатов.<br />
+        OBS Studio любой свежей версии (или другая программа с источником «Браузер»).</p>
+      </div>
+      <div class="card">
+        <b>Честные ограничения</b>
+        <p>Twitch-награды требуют статуса аффилиата. Spotify, Яндекс и ВК не отдают звук напрямую —
+        программа ищет трек по названию. ВК-треки по ссылке требуют входа во «ВКонтакте».</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2>Частые вопросы</h2>
+    <table>
+      <tbody>
+        <tr>
+          <th style="width:34%">Это бесплатно?</th>
+          <td>Да. Скачивание и использование без оплаты и регистрации.</td>
+        </tr>
+        <tr>
+          <th>Куда пишутся настройки?</th>
+          <td>У установщик-версии — в <code>%APPDATA%\stream-hub\data</code>, у портативной — в папку <code>data</code> рядом с <code>.exe</code>.
+            При удалении программы данные не пропадают.</td>
+        </tr>
+        <tr>
+          <th>Нужен ли VPN?</th>
+          <td>Для работы программы — нет. Для YouTube может понадобиться вход по кнопке «Войти»: так обходится проверка «вы не робот».</td>
+        </tr>
+        <tr>
+          <th>Порт занят?</th>
+          <td>Меняется в настройках панели или в <code>data/config.json</code> (<code>"port": 4555</code>).</td>
+        </tr>
+        <tr>
+          <th>Где исходный код?</th>
+          <td>Репозиторий закрытый. Здесь — только готовые сборки и описание.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    Stream Hub · сборки для Windows · <a href="CHANGELOG.html">что менялось</a> ·
+    <a href="https://github.com/madokayano/stream-hub-downloads/releases">все версии</a>
+    <br /><br />
+    Программа работает локально: чат, донаты и музыка обрабатываются на вашем компьютере.
+  </div>
+</footer>
+
+</body>
+</html>

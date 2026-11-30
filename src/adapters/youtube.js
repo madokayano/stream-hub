@@ -92,8 +92,18 @@ class YouTubeAdapter {
     const liveId = String(cfg.liveId || '').trim();
     if (!cookie) return { ok: false, error: 'Войдите в YouTube (кнопка «Войти» в Настройках)' };
     if (!liveId) return { ok: false, error: 'Не указан ID трансляции YouTube' };
+    /**
+     * ВАЖНО: continuation/senderId/chatParams нигде не заполняются —
+     * библиотека youtube-chat их наружу не отдаёт. Раньше проверка на них
+     * стояла заведомо ложной, и ответы бота в чат YouTube не уходили НИКОГДА,
+     * но ошибка выглядела как «подождите пару секунд» (бесконечно).
+     * Честно говорим, что не поддерживается, вместо тихого вранья.
+     */
     if (!this.continuation || !this.senderId) {
-      return { ok: false, error: 'YouTube: чат ещё не готов — подождите пару секунд' };
+      return {
+        ok: false,
+        error: 'Отправка в чат YouTube пока не поддерживается — читать чат и Super Chat можно, писать нет',
+      };
     }
 
     try {

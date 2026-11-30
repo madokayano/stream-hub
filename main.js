@@ -137,6 +137,54 @@ const LOGIN_TARGETS = {
       return { cookie: cookieStr, login };
     },
   },
+  vk: {
+    // ВК Музыка: чтобы узнать НАЗВАНИЕ трека по ссылке вида vk.com/audio-123_456,
+    // нужны куки сессии. Пароль никуда не передаётся — забираем только куки,
+    // которые выдаёт сам ВК после обычного входа на сайте.
+    //
+    // ВАЖНО: `p` лежит на домене login.vk.ru, `remixsid` — на vk.ru.
+    // Это две разные записи, и без `p` ВК не выдаёт токен (unauthorized).
+    url: 'https://vk.com/feed',
+    done: /vk\.(com|ru)\/(?:feed|audio|music|im|vkmusic|away)/,
+    grab: async (ses) => {
+      const list = [
+        ...await ses.cookies.get({ domain: '.vk.com' }),
+        ...await ses.cookies.get({ domain: 'login.vk.com' }),
+        ...await ses.cookies.get({ domain: '.vk.ru' }),
+        ...await ses.cookies.get({ domain: 'login.vk.ru' }),
+      ];
+      const find = (...names) => list.filter((c) => names.includes(c.name) && c.value);
+      const user = find('remixuserid')[0];
+      const login = find('remixlogin')[0];
+      /**
+       * ВАЖНО: ВК выдаёт `remixsid` ДАЖЕ АНОНИМНОМУ посетителю. Раньше мы
+       * забирали её сразу, как только она появлялась, — то есть гостевую
+       * сессию. ВК отвечал «unauthorized», и вход не работал никогда.
+       * Признак настоящего входа — кука remixuserid (или remixlogin):
+       * она появляется только после авторизации.
+       */
+      if (!user && !login) return null;
+
+      const session = find('remixsid', 'remixnsid', 'remixdsid')[0];
+      if (!session) return null;
+      const p = find('p')[0];
+      // cookie целиком — ВК требует именно тот заголовок, с которым идёт
+      // запрос web_token, а не только p + remixsid
+      const jar = [...new Set(list.filter((c) => /^(remix|p$|sui|httoken)/.test(c.name))
+        .map((c) => `${c.name}=${c.value}`))].join('; ');
+      return {
+        p: p ? p.value : '',
+        remixsid: session.value,
+        // остальные сессионные куки — движок перебирает их сам
+        remixnsid: (find('remixnsid')[0] || {}).value || '',
+        remixdsid: (find('remixdsid')[0] || {}).value || '',
+        login: login ? login.value : '',
+        userId: user ? user.value : '',
+        cookie: jar,
+        source: p ? 'куки входа ВК (p + remixsid)' : 'куки входа ВК (без p — попробуем всё равно)',
+      };
+    },
+  },
   donatex: {
     // External token лежит в кабинете: Настройки → API и доступ.
     // Просто открыть страницу мало — токен в HTML не лежит, кабинет тянет его
@@ -209,15 +257,6 @@ const LOGIN_TARGETS = {
       return t ? { token: t.value } : null;
     },
   },
-  donatex: {
-    url: 'https://donatex.gg/',
-    done: /donatex\.gg\/(?:dashboard|$|profile)/,
-    grab: async (ses) => {
-      const cookies = await ses.cookies.get({ domain: '.donatex.gg' });
-      const t = cookies.find((c) => /token|session|auth/i.test(c.name) && c.value.length > 20);
-      return t ? { token: t.value } : null;
-    },
-  },
   donatepay: {
     url: 'https://donatepay.ru/',
     done: /donatepay\.ru\/(?:dashboard|$)/,
@@ -242,8 +281,9 @@ async function openLoginWindow(platform) {
   // отдельная сессия, чтобы не смешивать аккаунты разных платформ
   const part = `persist:login-${platform}`;
   loginWin = new BrowserWindow({
-    width: 520,
-    height: 760,
+    // ВК показывает ленту и плеер — в узком окне это неудобно
+    width: platform === 'vk' ? 980 : 520,
+    height: platform === 'vk' ? 820 : 760,
     parent: win || undefined,
     modal: false,
     title: `Вход — ${platform}`,
@@ -265,16 +305,31 @@ async function openLoginWindow(platform) {
     if (!loginWin || loginWin.isDestroyed()) return;
     try {
       const ses = session.fromPartition(part);
+      const url = loginWin.webContents.getURL();
+      // ВАЖНО: для ВК проверяем адрес ДО того, как забирать куки.
+      // Пока в окне страница входа, ВК уже выдаёт гостевую remixsid —
+      // её нельзя принимать за вход. Ждём именно загруженную ленту.
+      if (platform === 'vk' && /login|vkid|\.vk\.(ru|com)\/?$|^https:\/\/(www\.)?vk\.(com|ru)\/?$/i.test(url)
+        && !/(feed|audio|music|im|vkmusic|away)/i.test(url)) {
+        return;
+      }
       const got = await target.grab(ses);
       if (!got) return;
       grabbed = true;
-      const url = loginWin.webContents.getURL();
       // для Twitch/Kick/YouTube ждём, пока страница уйдёт со страницы логина
-      if (!target.done.test(url) && !/donationalerts|donatex|donatepay/.test(platform)) return;
-      const payload = { platform, ...got, done: true, source: got.source || 'автоматически' };
-      if (win && !win.isDestroyed()) win.webContents.send('login-result', payload);
-      closedByUs = true;
-      loginWin.close();
+      if (!target.done.test(url) && !/donationalerts|donatex|donatepay/.test(platform)) {
+        grabbed = false; // ещё не финиш — не блокируем следующие попытки
+        return;
+      }
+      // небольшая пауза: куки дописываются асинхронно и могут отставать
+      // от момента отрисовки ленты; без неё ВК отвечал «unauthorized»
+      const settle = platform === 'vk' ? 1500 : 0;
+      setTimeout(() => {
+        const payload = { platform, ...got, done: true, source: got.source || 'автоматически' };
+        if (win && !win.isDestroyed()) win.webContents.send('login-result', payload);
+        closedByUs = true;
+        try { loginWin?.close(); } catch { /* ignore */ }
+      }, settle);
     } catch { /* ignore */ }
   };
 

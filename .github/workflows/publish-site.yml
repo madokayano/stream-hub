@@ -1,0 +1,71 @@
+name: publish-site
+
+# Публикация страницы скачивания в публичный репозиторий.
+# Исходники остаются закрытыми: наружу уходят только index.html, картинка и CHANGELOG.
+#
+# Нужен секрет SITE_TOKEN — fine-grained token с правом Contents: read/write
+# на репозитории с витриной (например madokayano/stream-hub-downloads).
+# Если секрета нет — шаг просто пропускается, сборка не падает.
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'docs/site/**'
+      - '.github/workflows/publish-site.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Проверить, что витрина настроена
+        id: gate
+        shell: bash
+        run: |
+          if [ -z "${{ secrets.SITE_TOKEN }}" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Секрет SITE_TOKEN не задан — витрина не публикуется"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -z "${{ vars.SITE_REPO }}" ]; then
+            echo "repo=madokayano/stream-hub-downloads" >> "$GITHUB_OUTPUT"
+          else
+            echo "repo=${{ vars.SITE_REPO }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Выложить страницу
+        if: steps.gate.outputs.ready == 'true'
+        shell: bash
+        env:
+          TOKEN: ${{ secrets.SITE_TOKEN }}
+          TARGET: ${{ steps.gate.outputs.repo }}
+        run: |
+          set -e
+          tmp="$(mktemp -d)"
+          git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/${TARGET}.git" "$tmp"
+          # чистим только то, что публикуем мы, остальное (релизы) не трогаем
+          rm -rf "$tmp/docs" "$tmp/index.html" "$tmp/CHANGELOG.md" "$tmp/CHANGELOG.html"
+          mkdir -p "$tmp/docs/site"
+          cp docs/site/index.html "$tmp/index.html"
+          cp docs/site/CHANGELOG.md "$tmp/CHANGELOG.md"
+          cp docs/site/CHANGELOG.html "$tmp/CHANGELOG.html"
+          cp docs/site/hero.png "$tmp/docs/site/hero.png"
+          # правки ссылок на картинку — страница лежит в корне, путь остаётся docs/site/
+          touch "$tmp/.nojekyll"
+          cd "$tmp"
+          git config user.name  "stream-hub-bot"
+          git config user.email "bot@users.noreply.github.com"
+          if git diff --quiet && git diff --cached --quiet; then
+            echo "изменений нет"
+            exit 0
+          fi
+          git add -A
+          git commit -m "site: обновление страницы скачивания"
+          git push

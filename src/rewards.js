@@ -28,8 +28,19 @@ class PointsRewards {
     return this.state.config.twitchRewards || {};
   }
 
+  /**
+   * Сколько заказов уже отыграно ДО запуска программы.
+   *
+   * Проблема, которую это решает: награда с «Skip Queue» отдаёт заказы уже
+   * со статусом FULFILLED, а их история на сервере Twitch хранится долго.
+   * Раньше после каждой перезагрузки программы (а это бывает при каждом
+   * обновлении и каждом «Сохранить настройки») в очередь заново падали
+   * СТАРЫЕ выполненные заказы — те, за которые зрители уже получили трек.
+   * Теперь при старте запоминаем всё, что уже было, и работаем только с новым.
+   */
   start() {
     this.stop();
+    this.baseline = 0;
     if (!this.cfg.enabled) {
       this.logger.info('[rewards] награды за баллы выключены');
       return;
@@ -54,6 +65,7 @@ class PointsRewards {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.reward = null;
+    this.baseline = 0;
   }
 
   /** Создать награду в канале (кнопка в панели) */
@@ -65,6 +77,8 @@ class PointsRewards {
       title: this.cfg.rewardTitle || 'Заказать трек',
       cost: Number(this.cfg.rewardCost) || 1000,
       prompt: 'Вставьте ссылку на трек (YouTube, Spotify, Яндекс.Музыка, ВК Музыка) или напишите название',
+      // «баллы списываются сразу» = выполнено сразу, без очереди подтверждений
+      skipQueue: this.cfg.skipQueue !== false,
     });
     if (!reward) throw new Error('Twitch не создал награду — проверьте права clips/redemptions и что вы партнёр/аффилиат');
     this.reward = reward;
@@ -127,9 +141,31 @@ class PointsRewards {
         }
       }
 
-      const list = await this.twitch.pendingRedemptions(this.reward.id);
+      // забираем и UNFULFILLED, и уже FULFILLED (награда с «Skip Queue»)
+      const list = await this.twitch.newRedemptions(this.reward.id);
+
+      // первый проход после запуска НИЧЕГО не выполняем: всё, что уже есть
+      // на сервере Twitch, — это история (в т.ч. старые заказы, за которые
+      // зрители давно получили трек). Запоминаем момент запуска, дальше
+      // берём только то, что оформлено ПОСЛЕ него.
+      // Сравнение по времени, а не по количеству: если старые заказы успеют
+      // выпасть из ответа Twitch, счётчик сдвинулся бы и они «всплыли» снова.
+      if (!this.baseline) {
+        this.baseline = Date.now();
+        for (const r of list) this.seen.add(r.id);
+        this.logger.info(
+          `[rewards] награда «${this.reward.title}»: в истории ${list.length} заказов, `
+          + 'жду новые (старые повторно не ставлю)',
+        );
+        this.busy = false;
+        return;
+      }
+
       for (const r of list) {
         if (this.seen.has(r.id)) continue;
+        // заказ оформлен раньше запуска программы — это история, не заказ
+        const at = new Date(r.redeemed_at || 0).getTime();
+        if (at && at < this.baseline) { this.seen.add(r.id); continue; }
         this.seen.add(r.id);
         await this.handleOne(r);
         if (this.seen.size > 500) this.seen = new Set([...this.seen].slice(-250));
@@ -146,11 +182,25 @@ class PointsRewards {
     const query = String(r.user_input || '').trim();
 
     if (!query) {
-      await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: true });
-      this.bus.emitEvent('bot', { text: `@${user}, в награде пустая ссылка — баллы вернул`, platform: 'twitch' });
+      // Пустой ввод: у обычной награды баллы можно вернуть, у «Skip Queue» — нет
+      // (заказ уже выполнен). Раньше в этом случае программа бодро писала
+      // «баллы вернул» даже когда вернуть их было нельзя.
+      const skipped = String(r.status || '').toUpperCase() === 'FULFILLED';
+      const refunded = skipped
+        ? false
+        : await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: true });
+      const text = refunded
+        ? `@${user}, в награде пустая ссылка — баллы вернул`
+        : skipped
+          ? `@${user}, в награде пустая ссылка, а награда с «Skip Queue» — баллы верните вручную в кабинете Twitch`
+          : `@${user}, в награде пустая ссылка. Баллы вернуть не смог — нужен вход с правами на награды`;
+      this.logger.warn(`[rewards] ${user}: пустая ссылка (${skipped ? 'Skip Queue' : 'очередь'})`);
+      this.bus.emitEvent('bot', { text, platform: 'twitch' });
       return;
     }
 
+    // в подсказке награды видно, какой пункт выбран — не гадаем молча
+    const wantsClip = this.cfg.rewardAction === 'clip';
     try {
       const track = await this.player.request({
         query,
@@ -158,9 +208,27 @@ class PointsRewards {
         platform: 'twitch',
         via: 'reward',
         points: Number(r.reward?.cost) || 0,
+        // вторая кнопка у награды может означать «клип» — тогда играем с картинкой
+        asClip: wantsClip,
       });
 
-      await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: false });
+      // если награда уже FULFILLED (Skip Queue) — закрывать нечего, и это НЕ ошибка
+      const alreadyDone = String(r.status || '').toUpperCase() === 'FULFILLED';
+      const ok = alreadyDone
+        ? true
+        : await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: false });
+      if (!ok) {
+        // трек уже поставлен, но награду нельзя закрыть без channel:manage:redemptions.
+        // Молчать нельзя: награда останется «в обработке» и зритель не поймёт, что с баллами.
+        this.logger.warn(
+          '[rewards] награда не отмечена выполненной: нужен вход через «Войти (награды)» '
+          + '(право channel:manage:redemptions). Трек в очереди, баллы НЕ возвращены.',
+        );
+        this.bus.emitEvent('bot', {
+          text: `трек от @${user} поставлен, но награду не получается закрыть — нужен вход с правами на награды`,
+          platform: 'twitch',
+        });
+      }
 
       const pos = this.player.current?.id === track.id
         ? 'запускаю'
@@ -172,8 +240,28 @@ class PointsRewards {
       this.logger.info(`[rewards] ${user}: ${track.title}`);
     } catch (err) {
       // не смогли поставить — вернуть баллы
-      await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: true });
-      const text = `@${user}, не получилось добавить трек: ${err.message}. Баллы вернул`;
+      const autoFulfilled = String(r.status || '').toUpperCase() === 'FULFILLED';
+      if (autoFulfilled) {
+        // «Skip Queue» = баллы списаны окончательно, вернуть их может только стример.
+        // Предупреждаем один раз, а не на каждый неудачный заказ.
+        if (!this.cfg.skipQueueWarned) {
+          this.state.updateConfig({ twitchRewards: { skipQueueWarned: true } });
+          this.logger.warn(
+            `[rewards] ${user}: трек не добавлен, но награда с «Skip Queue» — баллы вернуть нельзя. `
+            + 'Это плата за «списываются сразу»: отключите «Skip Reward Requests Queue» у награды, '
+            + 'если хотите возвращать баллы автоматически.',
+          );
+        }
+        this.bus.emitEvent('bot', {
+          text: `@${user}, не получилось добавить трек: ${err.message}. Награда с «Skip Queue» — баллы верните вручную`,
+          platform: 'twitch',
+        });
+        return;
+      }
+      const cancelled = await this.twitch.fulfillRedemption(this.reward.id, r.id, { cancel: true });
+      const text = cancelled
+        ? `@${user}, не получилось добавить трек: ${err.message}. Баллы вернул`
+        : `@${user}, не получилось добавить трек: ${err.message}. Баллы вернуть не смог — нужен вход с правами на награды`;
       this.bus.emitEvent('bot', { text, platform: 'twitch' });
       if (this.twitch.connected) this.twitch.sendMessage(text);
       this.logger.warn(`[rewards] ${user}: ${err.message}`);
