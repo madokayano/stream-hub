@@ -534,6 +534,7 @@
       if ($('#rwPoll')) $('#rwPoll').value = cfg.pollSeconds ?? st.pollSeconds ?? 12;
       if ($('#rwEnabled')) $('#rwEnabled').checked = cfg.enabled !== false;
       if ($('#rwSkipQueue')) $('#rwSkipQueue').checked = cfg.skipQueue !== false;
+      if ($('#rwAction')) $('#rwAction').value = cfg.rewardAction || st.rewardAction || 'track';
 
       if (!st.twitchReady) {
         pill.textContent = 'войдите в Twitch';
@@ -592,6 +593,7 @@
             pollSeconds: Math.max(5, Number($('#rwPoll').value) || 12),
             // намерение пользователя: баллы списываются сразу, без очереди
             skipQueue: Boolean($('#rwSkipQueue')?.checked),
+            rewardAction: $('#rwAction')?.value === 'clip' ? 'clip' : 'track',
           },
         };
         const wantSkip = Boolean($('#rwSkipQueue')?.checked);

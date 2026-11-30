@@ -149,6 +149,8 @@ const DEFAULT_CONFIG = {
     skipQueue: true,
     /** Предупреждение о невозвратных баллах показывать только один раз */
     skipQueueWarned: false,
+    /** Куда ставить трек за баллы, если у награды несколько действий (пунктов) */
+    rewardAction: 'track',
   },
   goal: {
     enabled: true,

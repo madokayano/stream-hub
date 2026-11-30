@@ -736,8 +736,28 @@ function createApp({ demo = false } = {}) {
       if (!upstream.headers.get('accept-ranges')) res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Cache-Control', 'no-store');
 
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      res.end(buf);
+      /**
+       * ВАЖНО: раньше здесь было `await upstream.arrayBuffer()` — весь трек
+       * целиком загружался в оперативную память ПЕРЕД отправкой в OBS.
+       * Для трёхминутного mp3 это десятки мегабайт на каждый запрос,
+       * а OBS запрашивает файл заново при перемотке и после каждого
+       * переподключения — программа могла съесть гигабайты памяти
+       * и подтормаживать прямо в эфире.
+       *
+       * Теперь тело переливается потоком: память занята только буфером
+       * одного куска, а звук начинает играть сразу, не дожидаясь
+       * полной загрузки файла.
+       */
+      if (!upstream.body) { res.end(); return; }
+      const { Readable } = require('stream');
+      const stream = Readable.fromWeb(upstream.body);
+      // клиент закрыл плеер/перемотал — не держим соединение с источником
+      res.on('close', () => { try { stream.destroy(); } catch { /* ignore */ } });
+      stream.on('error', (err) => {
+        logger.warn(`[stream] ${track?.title || req.params.id}: ${err.message}`);
+        if (!res.headersSent) fail(res, err, 502); else res.end();
+      });
+      stream.pipe(res);
     } catch (err) {
       if (!res.headersSent) fail(res, err, 502);
     }
@@ -973,6 +993,7 @@ function createApp({ demo = false } = {}) {
       rewardId: state.config.twitchRewards?.rewardId || null,
       rewardTitle: state.config.twitchRewards?.rewardTitle,
       skipQueue: state.config.twitchRewards?.skipQueue !== false,
+      rewardAction: state.config.twitchRewards?.rewardAction || 'track',
       rewardCost: state.config.twitchRewards?.rewardCost,
       pollSeconds: state.config.twitchRewards?.pollSeconds,
       twitchReady: Boolean(twitch.accessToken && twitch.clientId),

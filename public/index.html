@@ -522,6 +522,11 @@
           <label class="stoggle" title="«Skip Reward Requests Queue»: заказ выполняется сразу, без подтверждения в очереди">
             <input type="checkbox" id="rwSkipQueue" checked /> Баллы списываются сразу
           </label>
+          <label class="sfield"><span class="lbl">Что делает награда</span>
+            <select id="rwAction">
+              <option value="track">ставит трек (только звук)</option>
+              <option value="clip">клип: трек с картинкой</option>
+            </select></label>
         </div>
         <div class="hint" style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn ghost tiny" id="btnSaveReward">Сохранить</button>
