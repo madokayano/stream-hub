@@ -316,7 +316,7 @@
         S.player = res.player; renderPlayer(); renderQueue();
         $('#trackQuery').value = '';
         SH.toast(`«${res.track.title}» в очереди`, 'ok');
-      } catch (err) { SH.toast(err.message, 'err'); }
+      } catch (err) { SH.toast(explainTrackError(err), 'err'); }
       finally { btn.disabled = false; btn.textContent = 'В очередь'; }
     });
 
@@ -533,6 +533,7 @@
       if ($('#rwCost')) $('#rwCost').value = cfg.rewardCost ?? st.rewardCost ?? 1000;
       if ($('#rwPoll')) $('#rwPoll').value = cfg.pollSeconds ?? st.pollSeconds ?? 12;
       if ($('#rwEnabled')) $('#rwEnabled').checked = cfg.enabled !== false;
+      if ($('#rwSkipQueue')) $('#rwSkipQueue').checked = cfg.skipQueue !== false;
 
       if (!st.twitchReady) {
         pill.textContent = 'войдите в Twitch';
@@ -589,9 +590,23 @@
             rewardTitle: $('#rwTitle').value.trim() || 'Заказать трек',
             rewardCost: Number($('#rwCost').value) || 1000,
             pollSeconds: Math.max(5, Number($('#rwPoll').value) || 12),
+            // намерение пользователя: баллы списываются сразу, без очереди
+            skipQueue: Boolean($('#rwSkipQueue')?.checked),
           },
         };
+        const wantSkip = Boolean($('#rwSkipQueue')?.checked);
         await SH.api('/api/config', { method: 'PUT', body: patch });
+        // галочку «баллы списываются сразу» у существующей награды переключаем
+        // отдельным запросом: Twitch разрешает это только своему приложению
+        if (S.config?.twitchRewards?.rewardId && wantSkip !== (S.config?.twitchRewards?.skipQueue !== false)) {
+          try {
+            const r = await SH.api('/api/rewards/skip-queue', { method: 'POST', body: { value: wantSkip } });
+            SH.toast(r.changed ? (wantSkip ? 'Баллы теперь списываются сразу' : 'Заказы снова через очередь подтверждений') : 'Настройка не изменилась', 'ok');
+          } catch (err) {
+            SH.toast(err.message, 'err');
+            $('#rewardOut').textContent = err.message;
+          }
+        }
         await SH.api('/api/rewards/restart', { method: 'POST' });
         SH.toast('Настройки награды сохранены', 'ok');
         await loadState();
@@ -1224,7 +1239,8 @@
         { path: 'tracks.allowSoundcloud', label: 'SoundCloud', type: 'bool' },
         { path: 'tracks.allowSpotify', label: 'Spotify (ищем на YouTube)', type: 'bool' },
         { path: 'tracks.allowYandex', label: 'Яндекс.Музыка (ищем на YouTube)', type: 'bool' },
-        { path: 'tracks.allowVk', label: 'ВК Музыка (ищем на YouTube)', type: 'bool' },
+        { path: 'tracks.allowVk', label: 'ВК Музыка', type: 'bool',
+          hint: 'ссылка вида vk.com/audio-123_456: название берём из ВК (нужен вход во «ВКонтакте»), при возможности играем прямо оттуда' },
         { path: 'tracks.videoMode', label: 'Как показывать клипы YouTube', type: 'select',
           options: [
             { value: 'embed', label: 'Встройка YouTube (как Trula) — лучшее качество' },
@@ -1333,6 +1349,7 @@
     { key: 'twitch', name: 'Twitch', hint: 'чат, команды, награды за баллы', color: 'twitch' },
     { key: 'youtube', name: 'YouTube', hint: 'чат и Super Chat', color: 'youtube' },
     { key: 'yandex', name: 'Яндекс.Музыка', hint: 'треки напрямую (нужен вход)', color: 'yandex' },
+    { key: 'vk', name: 'ВКонтакте', hint: 'названия треков ВК по ссылке (нужен вход)', color: 'vk' },
     { key: 'kick', name: 'Kick', hint: 'чат и команды', color: 'kick' },
     { key: 'vkplay', name: 'VK Play Live', hint: 'чат (ссылка на канал)', color: 'vkplay' },
     { key: 'donationalerts', name: 'DonationAlerts', hint: 'донаты', color: 'money' },
@@ -1354,6 +1371,9 @@
     if (key === 'yandex') {
       return { on: Boolean(cfg.yandex?.cookie), who: cfg.yandex?.login || '' };
     }
+    if (key === 'vk') {
+      return { on: Boolean(S.adapters.vk?.loggedIn), who: S.adapters.vk?.login || '' };
+    }
     if (key === 'kick') {
       return { on: Boolean(S.adapters.kick?.connected), who: cfg.kick?.channel || '' };
     }
@@ -1368,6 +1388,16 @@
   }
 
   /** Кнопка «Войти»: в приложении — окно входа, в браузере — подсказка/форма. */
+  /** Ошибка заказа: если дело в ВК, объясняем понятно и ведём в аккаунты. */
+  function explainTrackError(err) {
+    const msg = String(err?.message || '');
+    if (/ВКонтакте|ВК Музык|audio\d|ВК не принял/i.test(msg)) {
+      return `${msg}\n\nВход во «ВКонтакте» — в Настройках, блок «Вход в аккаунты». `
+        + 'Он нужен только для названий треков ВК.';
+    }
+    return msg;
+  }
+
   async function doLogin(key) {
     // VK Play — не OAuth, а ссылка на канал
     if (key === 'vkplay') {
@@ -1651,19 +1681,23 @@
           // может не сработать вовсе — подсказываем вход токеном.
           const hint = p === 'twitch'
             ? ' Окно закрылось, токен не забран. Для Twitch надёжнее кнопка «Вставить токен».'
-            : ' Попробуйте «Войти» ещё раз.';
+            : p === 'vk'
+              ? ' Для ВК важно дождаться, пока в окне загрузится лента vk.com: куки выдаются именно после этого.'
+              : ' Попробуйте «Войти» ещё раз.';
           SH.toast(`${p}: вход не завершён.${hint}`, 'err');
         }
         return;
       }
       if (payload.error) { SH.toast(payload.error, 'err'); return; }
-      const { platform, token, cookie, extra } = payload;
-      if (!token && !cookie) {
+      // ВАЖНО: раньше отсюда брались только token/cookie/extra, и всё, что окно
+      // входа положило рядом (например, куки p + remixsid для ВК), терялось.
+      const { platform, token, cookie, extra, done, cancelled, error, ...rest } = payload;
+      if (!token && !cookie && platform !== 'vk') {
         SH.toast(`${platform}: токен не получен. ${platform === 'donatex' ? 'Вставьте external token из кабинета (Настройки → API и доступ).' : 'Попробуйте «Войти» ещё раз.'}`, 'err');
         return;
       }
       const src = payload.source ? ` (${payload.source})` : '';
-      finishLogin(platform, { token, cookie, ...(extra || {}) });
+      finishLogin(platform, { token, cookie, ...(extra || {}), ...rest });
       if (payload.source) SH.toast(`${platform}: токен получен${src}`, 'ok');
     });
   }

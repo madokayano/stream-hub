@@ -504,6 +504,13 @@
           Зритель нажимает награду в чате Twitch и вписывает ссылку — трек встаёт в очередь
           сам. Команды <code>!sr</code> не нужны. Баллы списывает Twitch, возвращает тоже он.
         </p>
+        <p class="muted small">
+          <b>«Баллы списываются сразу»</b> — это галочка «Skip Reward Requests Queue» в награде Twitch:
+          заказ уходит в работу без подтверждения. Минус: если трек не поставится, баллы вернуть
+          автоматически нельзя (вернуть их можно только вручную в кабинете Twitch).
+          Выключите галочку — заказы будут ждать подтверждения, и возврат баллов станет автоматическим,
+          но тогда программе нужно право <code>channel:manage:redemptions</code>.
+        </p>
         <div class="reward-grid">
           <label class="sfield"><span class="lbl">Название награды</span>
             <input id="rwTitle" value="Заказать трек" /></label>
@@ -512,6 +519,9 @@
           <label class="sfield"><span class="lbl">Проверять новые, сек</span>
             <input type="number" id="rwPoll" value="12" min="5" /></label>
           <label class="stoggle"><input type="checkbox" id="rwEnabled" checked /> Включить заказ без команд</label>
+          <label class="stoggle" title="«Skip Reward Requests Queue»: заказ выполняется сразу, без подтверждения в очереди">
+            <input type="checkbox" id="rwSkipQueue" checked /> Баллы списываются сразу
+          </label>
         </div>
         <div class="hint" style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn ghost tiny" id="btnSaveReward">Сохранить</button>

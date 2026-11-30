@@ -65,6 +65,8 @@ class PointsRewards {
       title: this.cfg.rewardTitle || 'Заказать трек',
       cost: Number(this.cfg.rewardCost) || 1000,
       prompt: 'Вставьте ссылку на трек (YouTube, Spotify, Яндекс.Музыка, ВК Музыка) или напишите название',
+      // «баллы списываются сразу» = выполнено сразу, без очереди подтверждений
+      skipQueue: this.cfg.skipQueue !== false,
     });
     if (!reward) throw new Error('Twitch не создал награду — проверьте права clips/redemptions и что вы партнёр/аффилиат');
     this.reward = reward;
@@ -191,11 +193,16 @@ class PointsRewards {
       // не смогли поставить — вернуть баллы
       const autoFulfilled = String(r.status || '').toUpperCase() === 'FULFILLED';
       if (autoFulfilled) {
-        // «Skip Queue» = баллы списаны окончательно, вернуть их может только стример
-        this.logger.warn(
-          `[rewards] ${user}: трек не добавлен, но награда с «Skip Queue» — баллы вернуть нельзя. `
-          + 'Для возврата баллов отключите «Skip Reward Requests Queue» у награды.',
-        );
+        // «Skip Queue» = баллы списаны окончательно, вернуть их может только стример.
+        // Предупреждаем один раз, а не на каждый неудачный заказ.
+        if (!this.cfg.skipQueueWarned) {
+          this.state.updateConfig({ twitchRewards: { skipQueueWarned: true } });
+          this.logger.warn(
+            `[rewards] ${user}: трек не добавлен, но награда с «Skip Queue» — баллы вернуть нельзя. `
+            + 'Это плата за «списываются сразу»: отключите «Skip Reward Requests Queue» у награды, '
+            + 'если хотите возвращать баллы автоматически.',
+          );
+        }
         this.bus.emitEvent('bot', {
           text: `@${user}, не получилось добавить трек: ${err.message}. Награда с «Skip Queue» — баллы верните вручную`,
           platform: 'twitch',

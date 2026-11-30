@@ -44,6 +44,13 @@ const DEFAULT_CONFIG = {
   },
   youtube: { enabled: true, liveId: '', cookie: '' },
   yandex: { cookie: '', login: '' },   // вход в Яндекс.Музыку (нужен для прямого чтения)
+  /**
+   * Вход во «ВКонтакте». Нужен, чтобы по ссылке вида
+   * vk.com/audio-123_456 узнать НАЗВАНИЕ трека: в самой ссылке только номер.
+   * p — кука домена login.vk.ru, remixsid — домена vk.ru; без обеих ВК
+   * не выдаёт токен.
+   */
+  vk: { cookie: '', p: '', remixsid: '', login: '', userId: '' },
   kick: { enabled: false, channel: '', sessionToken: '', xsrf: '' },
   vkplay: { enabled: false, channelUrl: '', wsUrl: '', note: 'Официального chat-API нет — используйте вебхук/custom-адаптер' },
   donations: {
@@ -132,6 +139,16 @@ const DEFAULT_CONFIG = {
     rewardCost: 1000,
     rewardId: '',
     pollSeconds: 12,
+    /**
+     * «Баллы списываются сразу» — это галочка «Skip Reward Requests Queue»
+     * (выполнять заказ сразу, не спрашивая подтверждения). Включать/выключать
+     * её можно прямо из программы, но:
+     *  • включить можно только с правом channel:manage:redemptions;
+     *  • без этого права баллы не вернуть автоматически, если трек не встал.
+     */
+    skipQueue: true,
+    /** Предупреждение о невозвратных баллах показывать только один раз */
+    skipQueueWarned: false,
   },
   goal: {
     enabled: true,

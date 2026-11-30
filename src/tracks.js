@@ -96,6 +96,8 @@ class TrackQueue {
       provider: info.source || info.kind || 'unknown',
       providerLabel: { youtube: 'YouTube', yandex: 'Яндекс.Музыка', spotify: 'Spotify', vk: 'ВК Музыка', soundcloud: 'SoundCloud', local: 'свой файл', file: 'свой файл' }[info.source] || info.source || 'источник',
       audioUrl: info.audioUrl || null,
+      // ВК проверяет Referer у файлов — прокси подставит его при раздаче
+      streamHeaders: info.streamHeaders || null,
       createdAt: Date.now(),
     };
     this.push(track);

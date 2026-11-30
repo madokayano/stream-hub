@@ -196,6 +196,7 @@ function createApp({ demo = false } = {}) {
     if (c.twitch) { c.twitch.oauth = ''; c.twitch.userOauth = ''; c.twitch.clientSecret = ''; }
     if (c.youtube) c.youtube.cookie = '';
     if (c.yandex) c.yandex.cookie = '';
+    if (c.vk) { c.vk.cookie = ''; c.vk.p = ''; c.vk.remixsid = ''; }
     if (c.kick) { c.kick.sessionToken = ''; c.kick.xsrf = ''; }
     if (c.donations) {
       for (const k of ['donationAlerts', 'donatePay', 'donateX']) {
@@ -239,6 +240,7 @@ function createApp({ demo = false } = {}) {
       youtube: { connected: youtube.connected, loggedIn: Boolean(state.config.youtube.cookie), liveId: state.config.youtube.liveId },
       kick: { connected: kick.connected, loggedIn: Boolean(state.config.kick.sessionToken) },
       vkplay: { connected: vkplay.connected },
+      vk: { loggedIn: Boolean(state.config.vk?.p && state.config.vk?.remixsid), login: state.config.vk?.login || '' },
       donatex: { connected: Boolean(donations.dx), enabled: Boolean(state.config.donations.donateX?.enabled) },
       donationalerts: { enabled: Boolean(state.config.donations.donationAlerts?.enabled), hasToken: Boolean(state.config.donations.donationAlerts?.token) },
       donatepay: { enabled: Boolean(state.config.donations.donatePay?.enabled), hasToken: Boolean(state.config.donations.donatePay?.token) },
@@ -331,7 +333,7 @@ function createApp({ demo = false } = {}) {
     const channel = String(b.channel || '').trim();
     const login = String(b.login || '').trim();
 
-    const known = ['twitch', 'kick', 'youtube', 'yandex', 'vkplay', 'donationalerts', 'donatex', 'donatepay'];
+    const known = ['twitch', 'kick', 'youtube', 'yandex', 'vk', 'vkplay', 'donationalerts', 'donatex', 'donatepay'];
     if (!known.includes(platform)) throw new Error(`Неизвестная платформа: ${platform}`);
 
     if (platform === 'twitch') {
@@ -367,6 +369,31 @@ function createApp({ demo = false } = {}) {
       if (!cookie) throw new Error('Не получили cookie Яндекса из окна входа');
       state.updateConfig({ yandex: { cookie, login } });
       return ok(res, { platform, login });
+    }
+
+    /**
+     * ВКонтакте: принимает куки из окна входа (p + remixsid) и сразу
+     * проверяет, что из них получается токен. Нужен только для того,
+     * чтобы узнать название трека по ссылке на аудиозапись.
+     */
+    if (platform === 'vk') {
+      const jar = String(cookie || '');
+      const p = String(b.p || '').trim();
+      const remixsid = String(b.remixsid || '').trim();
+      if (!remixsid && !jar) throw new Error('Не получили куки ВКонтакте из окна входа');
+      const prev = state.config.vk || {};
+      state.updateConfig({ vk: { cookie: jar, p, remixsid, login: login || prev.login || '', userId: String(b.userId || '') } });
+      // сбрасываем кэш резолвера: старые куки больше не действуют
+      try { player.resolver.vk.token = ''; player.resolver.vk.cache.clear(); } catch { /* ignore */ }
+      const chk = await player.resolver.vk.checkLogin();
+      if (!chk.ok) {
+        // не приняли — возвращаем прежние куки, чтобы не сломать рабочий вход
+        state.updateConfig({ vk: prev });
+        try { player.resolver.vk.token = ''; } catch { /* ignore */ }
+        throw new Error(`ВКонтакте: ${chk.error}. Откройте окно входа ещё раз и дождитесь, пока загрузится лента ВК.`);
+      }
+      logger.info(`[vk] вход выполнен${login ? ` (${login})` : ''} — названия треков будут из ВК`);
+      return ok(res, { platform, login: login || state.config.vk?.login || '', checked: true });
     }
 
     if (platform === 'donatex') {
@@ -417,6 +444,9 @@ function createApp({ demo = false } = {}) {
     } else if (p === 'kick') {
       state.updateConfig({ kick: { sessionToken: '', xsrf: '' } });
       kick.stop();
+    } else if (p === 'vk') {
+      state.updateConfig({ vk: { cookie: '', p: '', remixsid: '', login: '', userId: '' } });
+      try { player.resolver.vk.token = ''; player.resolver.vk.cache.clear(); } catch { /* ignore */ }
     } else if (p === 'youtube') {
       state.updateConfig({ youtube: { cookie: '' } });
       youtube.stop();
@@ -675,6 +705,10 @@ function createApp({ demo = false } = {}) {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
         Accept: '*/*',
       };
+      // у части источников (ВК Музыка) файл отдаётся только со «своим» Referer
+      if (track?.streamHeaders && typeof track.streamHeaders === 'object') {
+        Object.assign(headers, track.streamHeaders);
+      }
       // googlevideo требует совпадения диапазона и не любит чужой Referer
       if (req.headers.range) headers.Range = req.headers.range;
 
@@ -938,6 +972,7 @@ function createApp({ demo = false } = {}) {
       running: Boolean(rewards.timer),
       rewardId: state.config.twitchRewards?.rewardId || null,
       rewardTitle: state.config.twitchRewards?.rewardTitle,
+      skipQueue: state.config.twitchRewards?.skipQueue !== false,
       rewardCost: state.config.twitchRewards?.rewardCost,
       pollSeconds: state.config.twitchRewards?.pollSeconds,
       twitchReady: Boolean(twitch.accessToken && twitch.clientId),
@@ -1022,6 +1057,28 @@ function createApp({ demo = false } = {}) {
       // главное предупреждение: без «требовать текст» зритель не сможет вписать ссылку
       требует_текст: Boolean(found.is_user_input_required),
       включена: Boolean(found.is_enabled),
+    });
+  }));
+
+  /**
+   * «Баллы списываются сразу» — включить или выключить у выбранной награды.
+   * Такую галочку (Skip Reward Requests Queue) Twitch даёт переключать только
+   * приложению, которое награду создало, поэтому отказ объясняем словами.
+   */
+  app.post('/api/rewards/skip-queue', wrap(async (req, res) => {
+    const value = req.body?.value !== false;
+    const rid = String(req.body?.id || state.config.twitchRewards?.rewardId || '').trim();
+    if (!rid) throw new Error('Сначала выберите награду: «Показать награды канала» → «Использовать»');
+    const up = await twitch.setSkipQueue(rid, value);
+    state.updateConfig({ twitchRewards: { skipQueue: value } });
+    rewards.stop(); rewards.start();
+    ok(res, {
+      skipQueue: up.skipQueue,
+      changed: up.changed,
+      reward: up.reward,
+      hint: value
+        ? 'Теперь баллы списываются сразу, без подтверждения. Минус: если трек не встанет, баллы вернуть автоматически нельзя.'
+        : 'Теперь заказы попадают в очередь подтверждений, и баллы можно вернуть автоматически. Минус: заказ не выполнится сам — нужно право channel:manage:redemptions.',
     });
   }));
 
@@ -1125,6 +1182,8 @@ function createApp({ demo = false } = {}) {
         yandex: Boolean(c.yandex?.cookie),
         kick: Boolean(c.kick?.sessionToken || c.kick?.cookie),
         vkplay: Boolean(c.vkplay?.cookie || c.vkplay?.token || c.vkplay?.wsUrl),
+        // вход во «ВКонтакте» — нужен для названий треков по ссылке vk.com/audio…
+        vk: Boolean(c.vk?.p && c.vk?.remixsid),
         // ключи в конфиге — camelCase (donationAlerts / donatePay / donateX),
         // раньше писались в нижнем регистре и всегда давали false
         donationalerts: Boolean(c.donations?.donationAlerts?.token),

@@ -16,6 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
+const { VkClient, parseAudioLink } = require('./vk');
 
 const AUDIO_EXT = ['.mp3', '.ogg', '.oga', '.m4a', '.aac', '.wav', '.flac', '.opus', '.mp4', '.webm'];
 const URL_RE = /https?:\/\/[^\s<>"']+/gi;
@@ -43,6 +44,7 @@ class Resolver {
     this.logger = logger;
     this.ytdlp = null;
     this.checked = false;
+    this.vk = new VkClient(state, logger);
   }
 
   async detectYtdlp() {
@@ -102,6 +104,8 @@ class Resolver {
     if (/music\.yandex\.(ru|com)|yandex\.ru\/music/i.test(url)) return 'yandex';
     // ВК Музыка: vk.com/audio, music.vk.com, плюс режим плеера vk.com/audio?act=...&audio=...
     // и короткие адреса вида vk.com/audio2001913224_128913224
+    // ссылка именно на запись (audio-2001370911_36370911) — всегда ВК
+    if (parseAudioLink(url)) return 'vk';
     if (/vk\.(com|ru)\//i.test(url) && /audio|music|act=play/i.test(url)) return 'vk';
     if (/vkmusic|music\.vk\.com/i.test(url)) return 'vk';
     if (/deezer\.com|music\.apple\.com|tidal\.com/i.test(url)) return 'other';
@@ -203,9 +207,14 @@ class Resolver {
       return this.resolveYouTubeSearch(raw);
     }
 
-    // Spotify / Яндекс.Музыка / ВК Музыка: прямого потока у них нет,
+    // ВК Музыка — отдельный путь: у ВК название трека можно спросить,
+    // если есть вход. Без входа в ссылке только номер записи — и раньше
+    // этот номер уходил в поиск как название («audio1091469124»).
+    if (kind === 'vk') return this.viaVk(url);
+
+    // Spotify / Яндекс.Музыка: прямого потока у них нет,
     // поэтому достаём «исполнитель — название» и ищем этот трек на YouTube.
-    if (kind === 'spotify' || kind === 'yandex' || kind === 'vk') {
+    if (kind === 'spotify' || kind === 'yandex') {
       return this.viaMusicService(url, kind);
     }
 
@@ -251,7 +260,77 @@ class Resolver {
   }
 
   /**
-   * Spotify / Яндекс.Музыка / ВК Музыка.
+   * ВК Музыка.
+   *
+   * Главная проблема, которую это решает: в ссылке ВК НЕТ названия —
+   * только номер записи (audio1091469124_456239017). Программа раньше
+   * брала этот номер как «название» и искала его на YouTube, отсюда
+   * в очереди вместо песни появлялось «audio1091469124».
+   *
+   * Теперь порядок такой:
+   *  1) если выполнен вход во «ВКонтакте» — спрашиваем у ВК artist/title;
+   *  2) если ВК отдал живой mp3 — играем прямо оттуда (без YouTube,
+   *     без поиска «на слух» и без yt-dlp);
+   *  3) если mp3 не отдался — ищем по настоящему названию на YouTube;
+   *  4) если входа нет — честно говорим, что нужен вход, а не ищем «audio…».
+   */
+  async viaVk(url) {
+    const cfg = this.state.config.tracks;
+    if (cfg.allowVk === false) throw new Error('ВК Музыка выключена в настройках');
+
+    const info = await this.vk.lookup(url);
+    if (!info.ok) {
+      const err = new Error(info.error);
+      err.needsVkLogin = Boolean(info.needsLogin);
+      throw err;
+    }
+
+    const name = VkClient.searchQuery(info);
+    const base = {
+      title: info.title || name || url,
+      artist: info.artist || null,
+      duration: info.duration || null,
+      source: 'vk',
+      kind: 'vk',
+      hasVideo: false,
+      progressiveFound: false,
+    };
+
+    // 1) ВК отдал прямой файл — он лучше любого поиска на YouTube
+    if (info.streamUrl) {
+      return {
+        ...base,
+        ok: true,
+        url,
+        streamUrl: info.streamUrl,
+        audioUrl: info.streamUrl,
+        // ВК проверяет Referer на файлах — прокси в server.js добавит его
+        streamHeaders: { Referer: 'https://vk.com/' },
+        note: info.note,
+      };
+    }
+
+    // 2) файл не отдался — ищем найденное название на YouTube
+    try {
+      const found = await this.resolveYouTubeSearch(name);
+      return {
+        ...found,
+        title: base.title,
+        artist: base.artist,
+        duration: base.duration || found.duration,
+        source: 'vk',
+        note: `название из ВК, играет с YouTube: «${name}»`,
+      };
+    } catch (err) {
+      throw new Error(
+        `ВК знает трек «${name}», но ни прямой файл, ни YouTube не отдали звук: ${err.message}. `
+        + 'Попробуйте ссылку на YouTube или впишите «исполнитель — название».',
+      );
+    }
+  }
+
+  /**
+   * Spotify / Яндекс.Музыка.
    * Прямого аудио-потока эти сервисы не отдают (закрытый DRM), поэтому:
    *  1) читаем страницу трека и забираем title/og:title
    *  2) ищем это название на YouTube через yt-dlp
@@ -300,9 +379,8 @@ class Resolver {
 
     if (!meta.title) {
       // Запасной вариант: имя из адреса.
-      // ВАЖНО: у ВК в ссылке лежит id трека (audio2001913224_128913224) —
-      // это НЕ название. Раньше такой id уходил в поиск как «песня»,
-      // отсюда сообщение «Не нашли «audio 2001913224 128913224»».
+      // ВАЖНО: у ВК в ссылке лежит только номер записи и он НЕ название —
+      // такие ссылки обрабатывает viaVk(), сюда они больше не доходят.
       const tail = decodeURIComponent(url.split('/').filter(Boolean).pop() || '').replace(/\?.*$/, '');
       const isVkId = /^audio\d+_\d+$/i.test(tail) || /^\d+_\d+$/.test(tail);
       if (!isVkId) {

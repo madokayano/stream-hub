@@ -137,6 +137,41 @@ const LOGIN_TARGETS = {
       return { cookie: cookieStr, login };
     },
   },
+  vk: {
+    // ВК Музыка: чтобы узнать НАЗВАНИЕ трека по ссылке вида vk.com/audio-123_456,
+    // нужны куки сессии. Пароль никуда не передаётся — забираем только куки,
+    // которые выдаёт сам ВК после обычного входа на сайте.
+    //
+    // ВАЖНО: `p` лежит на домене login.vk.ru, `remixsid` — на vk.ru.
+    // Это две разные записи, и без `p` ВК не выдаёт токен (unauthorized).
+    url: 'https://vk.com/',
+    done: /vk\.(com|ru)\/(?:$|feed|audio|music|im|\?)/,
+    grab: async (ses) => {
+      const list = [
+        ...await ses.cookies.get({ domain: '.vk.com' }),
+        ...await ses.cookies.get({ domain: 'login.vk.com' }),
+        ...await ses.cookies.get({ domain: '.vk.ru' }),
+        ...await ses.cookies.get({ domain: 'login.vk.ru' }),
+      ];
+      const find = (...names) => list.filter((c) => names.includes(c.name) && c.value);
+      const session = find('remixsid', 'remixnsid', 'remixdsid')[0];
+      if (!session) return null;
+      const p = find('p')[0];
+      const user = find('remixuserid')[0];
+      const login = find('remixlogin')[0];
+      // cookie целиком — на случай, если ВК понадобится что-то ещё
+      const jar = [...new Set(list.filter((c) => /^remix|^p$|^sui$/.test(c.name))
+        .map((c) => `${c.name}=${c.value}`))].join('; ');
+      return {
+        p: p ? p.value : '',
+        remixsid: session.value,
+        login: login ? login.value : '',
+        userId: user ? user.value : '',
+        cookie: jar,
+        source: p ? 'куки p + remixsid' : 'только remixsid — нужна кука p с login.vk.ru',
+      };
+    },
+  },
   donatex: {
     // External token лежит в кабинете: Настройки → API и доступ.
     // Просто открыть страницу мало — токен в HTML не лежит, кабинет тянет его
@@ -233,8 +268,9 @@ async function openLoginWindow(platform) {
   // отдельная сессия, чтобы не смешивать аккаунты разных платформ
   const part = `persist:login-${platform}`;
   loginWin = new BrowserWindow({
-    width: 520,
-    height: 760,
+    // ВК показывает ленту и плеер — в узком окне это неудобно
+    width: platform === 'vk' ? 980 : 520,
+    height: platform === 'vk' ? 820 : 760,
     parent: win || undefined,
     modal: false,
     title: `Вход — ${platform}`,

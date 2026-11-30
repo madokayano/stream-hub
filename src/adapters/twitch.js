@@ -424,20 +424,30 @@ class TwitchAdapter {
     return steps;
   }
 
-  async ensureTrackReward({ title = 'Заказать трек', cost = 1000, prompt } = {}) {
+  async ensureTrackReward({ title = 'Заказать трек', cost = 1000, prompt, skipQueue = true } = {}) {
     const user = await this.resolveBroadcaster();
     const list = await this.helix('channel_points/custom_rewards', {
       query: { broadcaster_id: user.id },
     });
     const existing = (list.data || []).find((r) => r.title.toLowerCase() === String(title).toLowerCase());
     if (existing) {
-      // обновим цену и текст, если изменились в настройках
+      // обновим цену, текст и режим «списывать сразу», если изменились в настройках
+      const patch = {};
       if (Number(existing.cost) !== Number(cost)) {
+        patch.cost = Number(cost);
+        patch.prompt = prompt || existing.prompt;
+        patch.is_enabled = true;
+      }
+      if (Boolean(existing.should_redemptions_skip_request_queue) !== Boolean(skipQueue)) {
+        patch.should_redemptions_skip_request_queue = Boolean(skipQueue);
+      }
+      if (Object.keys(patch).length) {
+        // .catch: награда из кабинета Twitch не обновляется — но заказ работает и так
         await this.helix('channel_points/custom_rewards', {
           method: 'PATCH',
           query: { broadcaster_id: user.id, id: existing.id },
-          body: { cost: Number(cost), prompt: prompt || existing.prompt, is_enabled: true },
-        }).catch(() => null);
+          body: patch,
+        }).catch((err) => this.logger.warn(`[twitch] награду не удалось обновить: ${err.message}`));
       }
       return existing;
     }
@@ -450,7 +460,7 @@ class TwitchAdapter {
         prompt: prompt || 'Ссылка на трек (YouTube, Яндекс, Spotify, ВК) или название',
         is_enabled: true,
         is_user_input_required: true,
-        should_redemptions_skip_request_queue: true,
+        should_redemptions_skip_request_queue: Boolean(skipQueue),
       },
     });
     return created?.data?.[0] || null;
@@ -488,6 +498,55 @@ class TwitchAdapter {
         return { ok: false, reason: 'not_affiliate', text: 'Twitch не даёт награды этому аккаунту — нужен статус аффилиата' };
       }
       return { ok: false, reason: 'error', text: err.message };
+    }
+  }
+
+  /**
+   * Награда с «Skip Reward Requests Queue» — баллы списываются сразу,
+   * подтверждать вручную не нужно.
+   *
+   * Включить/выключить это у УЖЕ существующей награды может только тот
+   * Client-Id, который её создал. Награду, созданную в кабинете Twitch,
+   * обновить нельзя — для неё отдаём понятный отказ, а не 403 из глубины.
+   */
+  async setSkipQueue(rewardId, value = true, { reward = null } = {}) {
+    const user = await this.resolveBroadcaster();
+    // узнать текущее состояние, чтобы не дёргать Twitch зря
+    let current = reward;
+    if (!current) {
+      const list = await this.listRewards();
+      current = list.find((r) => String(r.id) === String(rewardId)) || null;
+    }
+    if (!current) throw new Error('Награда не найдена в канале — обновите список наград');
+    if (Boolean(current.should_redemptions_skip_request_queue) === Boolean(value)) {
+      return { reward: current, changed: false, skipQueue: Boolean(value) };
+    }
+    try {
+      const json = await this.helix('channel_points/custom_rewards', {
+        method: 'PATCH',
+        query: { broadcaster_id: user.id, id: rewardId },
+        body: { should_redemptions_skip_request_queue: Boolean(value) },
+      });
+      return { reward: json.data?.[0] || current, changed: true, skipQueue: Boolean(value) };
+    } catch (err) {
+      if (err.status === 403 || err.status === 401) {
+        const e = new Error(
+          'Twitch не дал включить «баллы списываются сразу»: награду создал не этот Client-Id '
+          + '(например, она создана в кабинете Twitch) либо у токена нет права '
+          + 'channel:manage:redemptions. Включите галочку «Skip Reward Requests Queue» '
+          + 'в кабинете канала вручную — программа будет работать и так.',
+        );
+        e.needsManageScope = true;
+        throw e;
+      }
+      if (err.status === 404) {
+        throw new Error(
+          'Twitch не знает такую награду для этого приложения (404). '
+          + 'Скорее всего, награда создана в кабинете Twitch — её нельзя менять из программы. '
+          + 'Включите «Skip Reward Requests Queue» в кабинете вручную.',
+        );
+      }
+      throw err;
     }
   }
 

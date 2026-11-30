@@ -259,6 +259,7 @@ code { background: #101220; border: 1px solid var(--line); padding: 2px 6px; bor
 .sdot[data-color="youtube"] { background: #ff0033; }
 .sdot[data-color="kick"] { background: #53fc18; }
 .sdot[data-color="vkplay"] { background: #0077ff; }
+.sdot[data-color="vk"] { background: #0077ff; }
 .sdot[data-color="money"] { background: #ffd76e; }
 .sdot[data-color="star"] { background: #a970ff; }
 .sdot[data-color="music"] { background: #53fc18; }
