@@ -74,51 +74,91 @@ function pickCookies(raw) {
 
 /**
  * Куки браузера → токен веб-клиента.
- * Нужны и `p` (login.vk.ru), и одна из сессионных (remixsid / remixnsid / remixdsid).
+ *
+ * Практика показала: ВК принимает обмен только при «правильном» заголовке
+ * Cookie — иногда с полным набором кук, иногда только с сессионной. Поэтому
+ * пробуем несколько вариантов по очереди и запоминаем тот, который сработал:
+ *  • весь набор, который отдало окно входа;
+ *  • p + сессионная кука;
+ *  • только сессионная кука;
+ *  • полный набор без p (иногда p от другой сессии только мешает).
  */
-async function exchangeToken({ p, remixsid, cookie }, { timeout = 15000 } = {}) {
-  const jar = { ...pickCookies(cookie), ...(p ? { p } : {}), ...(remixsid ? { remixsid } : {}) };
-  const session = jar.remixsid || jar.remixnsid || jar.remixdsid || '';
-  if (!session) return { ok: false, error: 'Нет куки сессии ВК (remixsid) — войдите заново' };
-  if (!jar.p) return { ok: false, error: 'Нет куки p (домен login.vk.ru) — войдите заново' };
+function cookieVariants({ p, remixsid, remixnsid, remixdsid, cookie }) {
+  const jar = pickCookies(cookie);
+  const session = remixsid || remixnsid || remixdsid || jar.remixsid || jar.remixnsid || jar.remixdsid || '';
+  const key = session || '';
+  const withP = { ...jar, ...(p ? { p } : {}) };
+  const out = [];
+  const push = (obj) => {
+    const line = Object.entries(obj).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('; ');
+    if (line && !out.includes(line)) out.push(line);
+  };
+  if (key) push({ ...withP, remixsid: key });
+  if (key) push({ p: p || jar.p, remixsid: key });
+  if (key) push({ remixsid: key });
+  push(withP);
+  return out.filter(Boolean);
+}
 
-  const header = `p=${jar.p}; remixsid=${session}`;
-  const body = new URLSearchParams({ version: '1', app_id: VK_WEB_CLIENT_ID });
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeout);
-  try {
-    const res = await fetch(VK_LOGIN_URL, {
-      method: 'POST',
-      headers: {
-        'User-Agent': VK_UA,
-        Accept: '*/*',
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Origin: 'https://vk.ru',
-        Referer: 'https://vk.ru/',
-        'X-Requested-With': 'XMLHttpRequest',
-        Cookie: header,
-      },
-      body,
-      signal: ctrl.signal,
-    });
-    const text = await res.text();
-    let json = null;
-    try { json = JSON.parse(text); } catch { /* ответ не JSON — разберём текст */ }
-    if (json?.data?.access_token) {
-      return { ok: true, token: json.data.access_token, expires: Number(json.data.expires) || 0 };
-    }
-    const why = json?.error_info || json?.error || (text || '').slice(0, 120);
-    return {
-      ok: false,
-      error: /unauthorized/i.test(String(why))
-        ? 'ВК не принял куки (unauthorized) — войдите заново, в окне «ВКонтакте»'
-        : `ВК не выдал токен: ${why || 'без ответа'}`,
-    };
-  } catch (err) {
-    return { ok: false, error: `ВК не ответил: ${err.name === 'AbortError' ? 'таймаут' : err.message}` };
-  } finally {
-    clearTimeout(timer);
+const TOKEN_ENDPOINTS = [
+  { url: 'https://login.vk.ru/?act=web_token', origin: 'https://vk.ru' },
+  { url: 'https://login.vk.com/?act=web_token', origin: 'https://vk.com' },
+];
+
+async function exchangeToken(creds, { timeout = 15000, logger = null } = {}) {
+  const variants = cookieVariants(creds || {});
+  if (!variants.length) {
+    return { ok: false, error: 'Нет кук сессии ВК — войдите в окне «ВКонтакте»' };
   }
+  const body = new URLSearchParams({ version: '1', app_id: VK_WEB_CLIENT_ID });
+  let last = 'ВК не принял куки';
+
+  for (const variant of variants) {
+    for (const target of TOKEN_ENDPOINTS) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeout);
+      try {
+        const res = await fetch(target.url, {
+          method: 'POST',
+          headers: {
+            'User-Agent': VK_UA,
+            Accept: '*/*',
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Origin: target.origin,
+            Referer: `${target.origin}/`,
+            'X-Requested-With': 'XMLHttpRequest',
+            Cookie: variant,
+          },
+          body,
+          signal: ctrl.signal,
+        });
+        const text = await res.text();
+        let json = null;
+        try { json = JSON.parse(text); } catch { /* не JSON — разберём текстом */ }
+        if (json?.data?.access_token) {
+          return { ok: true, token: json.data.access_token, expires: Number(json.data.expires) || 0, used: variant };
+        }
+        last = json?.error_info || json?.error
+          || (/unauthorized/i.test(text) ? 'unauthorized' : (text || '').slice(0, 120) || 'пустой ответ');
+        if (logger) logger.info(`[vk] обмен кук не удался (${target.url.replace('https://', '')}): ${last}`);
+      } catch (err) {
+        last = err.name === 'AbortError' ? 'таймаут' : err.message;
+        if (logger) logger.warn(`[vk] ${target.url}: ${last}`);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  const unauthorized = /unauthorized/i.test(String(last));
+  return {
+    ok: false,
+    error: unauthorized
+      ? 'ВК не принял куки сессии (unauthorized). Обычно это значит, что окно закрылось '
+        + 'до завершения входа: нажмите «Войти» и ДОЖДИТЕСЬ, пока в окне загрузится ваша '
+        + 'лента и аватарка (не страница «Войти»).'
+      : `ВК не выдал токен: ${last}`,
+  };
 }
 
 /** audio.getById → { artist, title, duration, url } */
@@ -227,12 +267,17 @@ class VkClient {
     const jar = pickCookies(c.cookie);
     const p = c.p || jar.p || '';
     const remixsid = c.remixsid || jar.remixsid || jar.remixnsid || jar.remixdsid || '';
-    return { p, remixsid, cookie: c.cookie || '' };
+    return { p, remixsid, remixnsid: c.remixnsid || '', remixdsid: c.remixdsid || '', cookie: c.cookie || '' };
   }
 
+  /**
+   * Есть ли вход. Проверяем по кукам — p больше не обязательна:
+   * она лежит на домене login.vk.ru и попадается не всегда, а без неё
+   * ВК часть сессий всё равно принимает.
+   */
   get hasLogin() {
-    const { p, remixsid } = this.credentials();
-    return Boolean(p && remixsid);
+    const { remixsid, remixnsid, remixdsid } = this.credentials();
+    return Boolean(remixsid || remixnsid || remixdsid);
   }
 
   /** Проверка сохранённых кук — для кнопки входа и диагностики */
@@ -248,7 +293,7 @@ class VkClient {
   async ensureToken(force = false) {
     const now = Math.floor(Date.now() / 1000);
     if (!force && this.token && this.expires - now > 120) return { ok: true, token: this.token };
-    const got = await exchangeToken(this.credentials());
+    const got = await exchangeToken(this.credentials(), { logger: this.logger });
     if (!got.ok) return got;
     this.token = got.token;
     this.expires = got.expires;

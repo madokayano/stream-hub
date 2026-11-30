@@ -1451,7 +1451,7 @@
   }
 
   /** Сохранить полученный токен на сервере */
-  async function finishLogin(key, payload) {
+  async function finishLogin(key, payload, { quiet = false } = {}) {
     try {
       const res = await SH.api(`/api/login/${key}`, { method: 'POST', body: payload });
       SH.toast(`${key}: вход выполнен${res.login ? ` (${res.login})` : ''}`, 'ok');
@@ -1459,6 +1459,13 @@
       renderSettings();
     } catch (err) {
       SH.toast(`${key}: ${err.message}`, 'err');
+      if (!quiet) return;
+      // ВК: не приняли куки — окно входа уже закрыто, поэтому показываем,
+      // куда смотреть дальше, вместо сухого «unauthorized»
+      if (key === 'vk') {
+        SH.toast('Окно входа закрылось до конца входа. Нажмите «Войти» и дождитесь вашей ленты ВК — '
+          + 'пока видна страница логина, куки гостевые.', 'err');
+      }
     }
   }
 
@@ -1698,8 +1705,10 @@
         SH.toast(`${platform}: токен не получен. ${platform === 'donatex' ? 'Вставьте external token из кабинета (Настройки → API и доступ).' : 'Попробуйте «Войти» ещё раз.'}`, 'err');
         return;
       }
-      const src = payload.source ? ` (${payload.source})` : '';
-      finishLogin(platform, { token, cookie, ...(extra || {}), ...rest });
+      // ВАЖНО: раньше здесь бодро писалось «токен получен», хотя это означало
+      // только «куки вытащены из окна». Принимает ли их сервис — знает лишь
+      // сервер. Теперь итог говорит сервер, а не окно входа.
+      finishLogin(platform, { token, cookie, ...(extra || {}), ...rest }, { quiet: true });
       if (payload.source) SH.toast(`${platform}: токен получен${src}`, 'ok');
     });
   }

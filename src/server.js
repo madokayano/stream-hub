@@ -196,7 +196,7 @@ function createApp({ demo = false } = {}) {
     if (c.twitch) { c.twitch.oauth = ''; c.twitch.userOauth = ''; c.twitch.clientSecret = ''; }
     if (c.youtube) c.youtube.cookie = '';
     if (c.yandex) c.yandex.cookie = '';
-    if (c.vk) { c.vk.cookie = ''; c.vk.p = ''; c.vk.remixsid = ''; }
+    if (c.vk) { c.vk.cookie = ''; c.vk.p = ''; c.vk.remixsid = ''; c.vk.remixnsid = ''; c.vk.remixdsid = ''; }
     if (c.kick) { c.kick.sessionToken = ''; c.kick.xsrf = ''; }
     if (c.donations) {
       for (const k of ['donationAlerts', 'donatePay', 'donateX']) {
@@ -240,7 +240,7 @@ function createApp({ demo = false } = {}) {
       youtube: { connected: youtube.connected, loggedIn: Boolean(state.config.youtube.cookie), liveId: state.config.youtube.liveId },
       kick: { connected: kick.connected, loggedIn: Boolean(state.config.kick.sessionToken) },
       vkplay: { connected: vkplay.connected },
-      vk: { loggedIn: Boolean(state.config.vk?.p && state.config.vk?.remixsid), login: state.config.vk?.login || '' },
+      vk: { loggedIn: player.resolver.vk.hasLogin, login: state.config.vk?.login || '' },
       donatex: { connected: Boolean(donations.dx), enabled: Boolean(state.config.donations.donateX?.enabled) },
       donationalerts: { enabled: Boolean(state.config.donations.donationAlerts?.enabled), hasToken: Boolean(state.config.donations.donationAlerts?.token) },
       donatepay: { enabled: Boolean(state.config.donations.donatePay?.enabled), hasToken: Boolean(state.config.donations.donatePay?.token) },
@@ -380,9 +380,25 @@ function createApp({ demo = false } = {}) {
       const jar = String(cookie || '');
       const p = String(b.p || '').trim();
       const remixsid = String(b.remixsid || '').trim();
+      // ВК выдаёт remixsid и анониму — настоящий вход узнаём по remixuserid/remixlogin
+      if (!b.userId && !login) {
+        throw new Error(
+          'ВКонтакте: окно закрылось до завершения входа (куки гостевые). '
+          + 'Нажмите «Войти» ещё раз и дождитесь, пока в окне загрузится ВАША лента '
+          + 'и аватарка — только после этого программа их забирает.',
+        );
+      }
       if (!remixsid && !jar) throw new Error('Не получили куки ВКонтакте из окна входа');
       const prev = state.config.vk || {};
-      state.updateConfig({ vk: { cookie: jar, p, remixsid, login: login || prev.login || '', userId: String(b.userId || '') } });
+      state.updateConfig({ vk: {
+        cookie: jar,
+        p,
+        remixsid: remixsid || (b.remixnsid || '') || (b.remixdsid || ''),
+        remixnsid: String(b.remixnsid || ''),
+        remixdsid: String(b.remixdsid || ''),
+        login: login || prev.login || '',
+        userId: String(b.userId || ''),
+      } });
       // сбрасываем кэш резолвера: старые куки больше не действуют
       try { player.resolver.vk.token = ''; player.resolver.vk.cache.clear(); } catch { /* ignore */ }
       const chk = await player.resolver.vk.checkLogin();
@@ -445,7 +461,7 @@ function createApp({ demo = false } = {}) {
       state.updateConfig({ kick: { sessionToken: '', xsrf: '' } });
       kick.stop();
     } else if (p === 'vk') {
-      state.updateConfig({ vk: { cookie: '', p: '', remixsid: '', login: '', userId: '' } });
+      state.updateConfig({ vk: { cookie: '', p: '', remixsid: '', remixnsid: '', remixdsid: '', login: '', userId: '' } });
       try { player.resolver.vk.token = ''; player.resolver.vk.cache.clear(); } catch { /* ignore */ }
     } else if (p === 'youtube') {
       state.updateConfig({ youtube: { cookie: '' } });
@@ -1204,7 +1220,7 @@ function createApp({ demo = false } = {}) {
         kick: Boolean(c.kick?.sessionToken || c.kick?.cookie),
         vkplay: Boolean(c.vkplay?.cookie || c.vkplay?.token || c.vkplay?.wsUrl),
         // вход во «ВКонтакте» — нужен для названий треков по ссылке vk.com/audio…
-        vk: Boolean(c.vk?.p && c.vk?.remixsid),
+        vk: Boolean(c.vk?.remixsid || c.vk?.remixnsid || c.vk?.remixdsid),
         // ключи в конфиге — camelCase (donationAlerts / donatePay / donateX),
         // раньше писались в нижнем регистре и всегда давали false
         donationalerts: Boolean(c.donations?.donationAlerts?.token),

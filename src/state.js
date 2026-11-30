@@ -50,7 +50,7 @@ const DEFAULT_CONFIG = {
    * p — кука домена login.vk.ru, remixsid — домена vk.ru; без обеих ВК
    * не выдаёт токен.
    */
-  vk: { cookie: '', p: '', remixsid: '', login: '', userId: '' },
+  vk: { cookie: '', p: '', remixsid: '', remixnsid: '', remixdsid: '', login: '', userId: '' },
   kick: { enabled: false, channel: '', sessionToken: '', xsrf: '' },
   vkplay: { enabled: false, channelUrl: '', wsUrl: '', note: 'Официального chat-API нет — используйте вебхук/custom-адаптер' },
   donations: {
