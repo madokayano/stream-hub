@@ -556,6 +556,24 @@
           <button class="btn" id="btnSaveCfg">Сохранить и перезапустить</button>
         </div>
       </header>
+      <!-- Проверка перед эфиром: одна кнопка, понятный список -->
+      <div class="card preflight-card" id="preflightCard">
+        <div class="card-head">
+          <h2>Проверка перед эфиром</h2>
+          <span class="pill" id="preflightState">не проверял</span>
+        </div>
+        <p class="muted small">
+          Нажмите кнопку — программа проверит вход в аккаунты, права на награды и клипы,
+          поиск треков, донаты и папку с данными. Проблемы будут видны ДО эфира,
+          а не от зрителей в чате.
+        </p>
+        <div class="hint" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <button class="btn" id="btnPreflight">Проверить готовность</button>
+          <span class="muted small" id="preflightSummary"></span>
+        </div>
+        <div class="preflight-list" id="preflightList"></div>
+      </div>
+
       <!-- Если что-то не работает — здесь всё для разбора -->
       <div class="card diag-card">
         <div class="card-head">

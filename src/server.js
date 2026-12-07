@@ -23,6 +23,7 @@ const { ClipService } = require('./clips');
 const { CommandEngine } = require('./commands');
 const goal = require('./goal');
 const { PointsRewards } = require('./rewards');
+const { preflight } = require('./preflight');
 
 /**
  * Логгер: пишет и в консоль, и в файл data/stream-hub.log.
@@ -640,16 +641,59 @@ function createApp({ demo = false } = {}) {
 
   app.get('/api/player', (req, res) => ok(res, { player: player.snapshot() }));
 
+  /**
+   * Понятные подсказки вместо технических ошибок.
+   * Чаще всего трек не встаёт по четырём причинам — их и объясняем словами,
+   * а не сообщением вида «No formats found».
+   */
+  function explainTrackFailure(err, query) {
+    const msg = String(err?.message || '');
+    if (err?.needsVkLogin) return msg; // уже написано по-человечески
+    if (/yt-dlp не найден|нужен yt-dlp|Для поиска по названию/i.test(msg)) {
+      return 'Чтобы искать треки по названию, нужен yt-dlp. Вкладка «Треки» → «Скачать yt-dlp» '
+        + '(или вставьте прямую ссылку на YouTube).';
+    }
+    if (/not a bot|Sign in to confirm/i.test(msg)) {
+      return 'YouTube просит подтвердить, что вы не робот. Настройки → «Вход в аккаунты» → '
+        + '«Войти» у YouTube: программа передаст cookies поисковику.';
+    }
+    if (/403|Forbidden/i.test(msg)) {
+      return 'Источник отклонил запрос (403). Обычно помогает вход в аккаунт этой платформы '
+        + 'или другая ссылка.';
+    }
+    if (/Очередь заполнена/i.test(msg)) {
+      return msg + ' Подождите, пока отыграет текущий трек, или нажмите «Пропустить».';
+    }
+    if (/длиннее лимита/i.test(msg)) return msg + ' Лимит меняется в настройках треков.';
+    if (/Не нашли/i.test(msg)) {
+      return msg + ' Попробуйте вписать «исполнитель — название» иначе или вставьте ссылку на YouTube.';
+    }
+    if (!/^https?:/i.test(String(query || ''))) {
+      return `${msg}. Подсказка: можно вставить ссылку (YouTube, SoundCloud, ВК) или написать `
+        + '«исполнитель — название».';
+    }
+    return msg;
+  }
+
   app.post('/api/tracks', wrap(async (req, res) => {
     const { query, user } = req.body || {};
     if (!query) throw new Error('Укажите ссылку или название');
-    const track = await player.request({
-      query,
-      user: user || 'стример',
-      platform: 'manual',
-      via: req.body.via || 'manual',
-    });
-    ok(res, { track, player: player.snapshot() });
+    try {
+      const track = await player.request({
+        query,
+        user: user || 'стример',
+        platform: 'manual',
+        via: req.body.via || 'manual',
+      });
+      ok(res, { track, player: player.snapshot() });
+    } catch (err) {
+      const text = explainTrackFailure(err, query);
+      // в журнал — исходный текст (для разбора), в панель — понятный
+      logger.warn(`[tracks] не добавлен «${String(query).slice(0, 80)}»: ${err.message}`);
+      const clean = new Error(text);
+      clean.status = err.status;
+      throw clean;
+    }
   }));
 
   app.post('/api/tracks/next', (req, res) => { const t = player.queue; player.next(); ok(res, { player: player.snapshot(), was: t.length }); });
@@ -1130,6 +1174,25 @@ function createApp({ demo = false } = {}) {
     rewards.stop();
     rewards.start();
     ok(res, { running: Boolean(rewards.timer) });
+  }));
+
+  /**
+   * «Проверка перед эфиром» — один запрос, один понятный список:
+   * что готово, что нет и куда нажать. Сделано для того, чтобы узнавать
+   * о проблемах ДО эфира, а не от зрителей в чате.
+   */
+  app.get('/api/preflight', wrap(async (req, res) => {
+    // права на Twitch нужны для проверок клипов и наград
+    let scopes = Array.isArray(state.twitchAuth?.scopes) ? state.twitchAuth.scopes : [];
+    if (!scopes.length && twitch.accessToken) {
+      const info = await twitch.validateToken(twitch.accessToken).catch(() => null);
+      if (info?.ok) { scopes = info.scopes || []; state.saveTwitchAuth({ scopes }); }
+    }
+    const result = await preflight({
+      state, twitch, youtube, kick, vkplay, donations, player, clips, scopes,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    ok(res, result);
   }));
 
   app.get('/api/goal', wrap(async (req, res) => {

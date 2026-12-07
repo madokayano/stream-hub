@@ -485,6 +485,37 @@
       } catch (err) { SH.toast(err.message, 'err'); }
     });
 
+    // ── проверка перед эфиром ──────────────────────────────────────────────
+    $('#btnPreflight')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const list = $('#preflightList');
+      const pill = $('#preflightState');
+      const sum = $('#preflightSummary');
+      btn.disabled = true; btn.textContent = 'Проверяю…';
+      pill.textContent = 'проверяю…'; pill.classList.remove('ok');
+      list.innerHTML = '<div class="muted small">секунду…</div>';
+      try {
+        const r = await SH.api('/api/preflight');
+        const icon = { ok: '✓', warn: '!', fail: '✕' };
+        list.innerHTML = r.проверки.map((x) => `
+          <div class="pf-row ${x.уровень}">
+            <span class="pf-ico">${icon[x.уровень] || '·'}</span>
+            <div>
+              <b>${esc(x.пункт)}</b>
+              ${x.подробно ? `<div class="pf-detail">${esc(x.подробно)}</div>` : ''}
+              ${x.что_делать ? `<div class="pf-fix">${esc(x.что_делать)}</div>` : ''}
+            </div>
+          </div>`).join('');
+        if (sum) sum.textContent = r.итог;
+        pill.textContent = r.ok ? (r.предупреждений ? 'готово с замечаниями' : 'готово') : 'есть проблемы';
+        if (r.ok) pill.classList.add('ok'); else pill.classList.remove('ok');
+        SH.toast(r.итог, r.ok ? 'ok' : 'err');
+      } catch (err) {
+        list.innerHTML = `<div class="muted small">${esc(err.message)}</div>`;
+        pill.textContent = 'ошибка проверки';
+      } finally { btn.disabled = false; btn.textContent = 'Проверить готовность'; }
+    });
+
     $('#btnDiagDownload')?.addEventListener('click', async () => {
       try {
         const r = await SH.api('/api/diagnostics');
