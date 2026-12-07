@@ -316,7 +316,7 @@
         S.player = res.player; renderPlayer(); renderQueue();
         $('#trackQuery').value = '';
         SH.toast(`«${res.track.title}» в очереди`, 'ok');
-      } catch (err) { SH.toast(err.message, 'err'); }
+      } catch (err) { SH.toast(explainTrackError(err), 'err'); }
       finally { btn.disabled = false; btn.textContent = 'В очередь'; }
     });
 
@@ -485,6 +485,37 @@
       } catch (err) { SH.toast(err.message, 'err'); }
     });
 
+    // ── проверка перед эфиром ──────────────────────────────────────────────
+    $('#btnPreflight')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      const list = $('#preflightList');
+      const pill = $('#preflightState');
+      const sum = $('#preflightSummary');
+      btn.disabled = true; btn.textContent = 'Проверяю…';
+      pill.textContent = 'проверяю…'; pill.classList.remove('ok');
+      list.innerHTML = '<div class="muted small">секунду…</div>';
+      try {
+        const r = await SH.api('/api/preflight');
+        const icon = { ok: '✓', warn: '!', fail: '✕' };
+        list.innerHTML = r.проверки.map((x) => `
+          <div class="pf-row ${x.уровень}">
+            <span class="pf-ico">${icon[x.уровень] || '·'}</span>
+            <div>
+              <b>${esc(x.пункт)}</b>
+              ${x.подробно ? `<div class="pf-detail">${esc(x.подробно)}</div>` : ''}
+              ${x.что_делать ? `<div class="pf-fix">${esc(x.что_делать)}</div>` : ''}
+            </div>
+          </div>`).join('');
+        if (sum) sum.textContent = r.итог;
+        pill.textContent = r.ok ? (r.предупреждений ? 'готово с замечаниями' : 'готово') : 'есть проблемы';
+        if (r.ok) pill.classList.add('ok'); else pill.classList.remove('ok');
+        SH.toast(r.итог, r.ok ? 'ok' : 'err');
+      } catch (err) {
+        list.innerHTML = `<div class="muted small">${esc(err.message)}</div>`;
+        pill.textContent = 'ошибка проверки';
+      } finally { btn.disabled = false; btn.textContent = 'Проверить готовность'; }
+    });
+
     $('#btnDiagDownload')?.addEventListener('click', async () => {
       try {
         const r = await SH.api('/api/diagnostics');
@@ -533,10 +564,28 @@
       if ($('#rwCost')) $('#rwCost').value = cfg.rewardCost ?? st.rewardCost ?? 1000;
       if ($('#rwPoll')) $('#rwPoll').value = cfg.pollSeconds ?? st.pollSeconds ?? 12;
       if ($('#rwEnabled')) $('#rwEnabled').checked = cfg.enabled !== false;
+      if ($('#rwSkipQueue')) $('#rwSkipQueue').checked = cfg.skipQueue !== false;
+      if ($('#rwAction')) $('#rwAction').value = cfg.rewardAction || st.rewardAction || 'track';
 
       if (!st.twitchReady) {
         pill.textContent = 'войдите в Twitch';
         pill.classList.remove('ok');
+        return;
+      }
+
+      // Награды требуют OAuth-прав: cookie из обычного «Войти» их не даёт.
+      // Показываем это прямо в статусе, иначе выглядит как «сломалось».
+      if (st.scopesKnown && !st.rewardsReady) {
+        pill.textContent = 'нужен вход с правами на награды';
+        pill.classList.remove('ok');
+        const out = $('#rewardOut');
+        if (out && !out.textContent.trim()) {
+          out.textContent = 'Чат работает, но награды создать нельзя: '
+            + (st.scopes && st.scopes.length
+              ? `в токене нет channel:manage:redemptions (выданы: ${st.scopes.join(', ')})`
+              : 'у токена нет прав (это cookie от сайта)')
+            + '. Нажмите «Войти (награды)» в блоке «Вход в аккаунты».';
+        }
         return;
       }
 
@@ -573,9 +622,24 @@
             rewardTitle: $('#rwTitle').value.trim() || 'Заказать трек',
             rewardCost: Number($('#rwCost').value) || 1000,
             pollSeconds: Math.max(5, Number($('#rwPoll').value) || 12),
+            // намерение пользователя: баллы списываются сразу, без очереди
+            skipQueue: Boolean($('#rwSkipQueue')?.checked),
+            rewardAction: $('#rwAction')?.value === 'clip' ? 'clip' : 'track',
           },
         };
+        const wantSkip = Boolean($('#rwSkipQueue')?.checked);
         await SH.api('/api/config', { method: 'PUT', body: patch });
+        // галочку «баллы списываются сразу» у существующей награды переключаем
+        // отдельным запросом: Twitch разрешает это только своему приложению
+        if (S.config?.twitchRewards?.rewardId && wantSkip !== (S.config?.twitchRewards?.skipQueue !== false)) {
+          try {
+            const r = await SH.api('/api/rewards/skip-queue', { method: 'POST', body: { value: wantSkip } });
+            SH.toast(r.changed ? (wantSkip ? 'Баллы теперь списываются сразу' : 'Заказы снова через очередь подтверждений') : 'Настройка не изменилась', 'ok');
+          } catch (err) {
+            SH.toast(err.message, 'err');
+            $('#rewardOut').textContent = err.message;
+          }
+        }
         await SH.api('/api/rewards/restart', { method: 'POST' });
         SH.toast('Настройки награды сохранены', 'ok');
         await loadState();
@@ -636,7 +700,7 @@
             <div class="reward-item">
               <span class="ri-cost">${r.cost}</span>
               <span class="ri-name">${esc(r.title)}${r.id === current ? ' <span class="ri-state">· используется</span>' : ''}</span>
-              <span class="ri-state">${r.is_enabled ? 'включена' : 'выключена'} · ${r.is_user_input_required ? 'нужен текст' : 'без текста'}</span>
+              <span class="ri-state">${r.is_enabled ? 'включена' : 'выключена'} · ${r.is_user_input_required ? 'нужен текст' : 'без текста'}${r.skipQueue ? ' · выполн. сразу' : ' · очередь'}</span>
               <button class="btn ghost tiny" data-pick="${r.id}" ${r.id === current ? 'disabled' : ''}>Использовать</button>
             </div>`).join('')
           : '<div class="empty small">наград нет — создайте в кабинете Twitch или нажмите «Создать награду в Twitch»</div>';
@@ -649,6 +713,10 @@
               SH.toast(`Награда «${res.reward.title}» подключена`, 'ok');
               if (!res.требует_текст) {
                 SH.toast('ВАЖНО: в кабинете Twitch включите «Требовать текст от зрителя» — иначе ссылку некуда вписать', 'err');
+              }
+              // без прав записи награда должна выполняться сама, иначе заказы зависнут
+              if (!res.reward.should_redemptions_skip_request_queue) {
+                SH.toast('В кабинете Twitch включите «Skip Reward Requests Queue» — тогда заказ выполняется автоматически и права на управление наградой не нужны', 'err');
               }
               await loadState();
               $('#btnListRewards')?.click();
@@ -1117,8 +1185,16 @@
       const btn = e.currentTarget;
       btn.disabled = true; btn.textContent = 'Создаю…';
       try {
-        await SH.api('/api/clips/create', { method: 'POST', body: { user: 'стример' } });
-        SH.toast('Клип создан', 'ok');
+        const res = await SH.api('/api/clips/create', { method: 'POST', body: { user: 'стример' } });
+        if (res.player) { S.player = res.player; renderPlayer(); renderQueue(); }
+        const clipId = res.clip?.clipId;
+        const prev = $('#clipPreview');
+        if (clipId && prev) {
+          prev.innerHTML = `<iframe src="https://clips.twitch.tv/embed?clip=${encodeURIComponent(clipId)}&parent=${location.hostname}&autoplay=false" allowfullscreen></iframe>`;
+        } else if (prev) {
+          prev.innerHTML = `<div style="text-align:center">🎬<br><small>${esc(res.clip?.title || 'Клип создан')}</small></div>`;
+        }
+        SH.toast(clipId ? `Клип ${clipId} создан и ушёл в эфир` : 'Клип создан', 'ok');
       } catch (err) { SH.toast(err.message, 'err'); }
       finally { btn.disabled = false; btn.textContent = 'Сделать клип'; }
     });
@@ -1145,6 +1221,10 @@
         { path: 'twitch.enabled', label: 'Включить', type: 'bool' },
         { path: 'twitch.channel', label: 'Канал', hint: 'логин, без # — подставится сам после входа' },
         { path: 'twitch.username', label: 'Бот-аккаунт (логин)', hint: 'необязательно: второй аккаунт для ответов' },
+        // награды за баллы живут только на OAuth-приложении: cookie из окна
+        // «Войти» прав на награды не даёт никогда
+        { path: 'twitch.clientId', label: 'Client ID (для наград)', hint: 'dev.twitch.tv/console/apps → Register Your Application' },
+        { path: 'twitch.clientSecret', label: 'Client Secret (для наград)', type: 'password', hint: 'нужен, чтобы токен наград продлевался сам' },
       ],
     },
     {
@@ -1192,7 +1272,8 @@
         { path: 'tracks.allowSoundcloud', label: 'SoundCloud', type: 'bool' },
         { path: 'tracks.allowSpotify', label: 'Spotify (ищем на YouTube)', type: 'bool' },
         { path: 'tracks.allowYandex', label: 'Яндекс.Музыка (ищем на YouTube)', type: 'bool' },
-        { path: 'tracks.allowVk', label: 'ВК Музыка (ищем на YouTube)', type: 'bool' },
+        { path: 'tracks.allowVk', label: 'ВК Музыка', type: 'bool',
+          hint: 'ссылка вида vk.com/audio-123_456: название берём из ВК (нужен вход во «ВКонтакте»), при возможности играем прямо оттуда' },
         { path: 'tracks.videoMode', label: 'Как показывать клипы YouTube', type: 'select',
           options: [
             { value: 'embed', label: 'Встройка YouTube (как Trula) — лучшее качество' },
@@ -1301,6 +1382,7 @@
     { key: 'twitch', name: 'Twitch', hint: 'чат, команды, награды за баллы', color: 'twitch' },
     { key: 'youtube', name: 'YouTube', hint: 'чат и Super Chat', color: 'youtube' },
     { key: 'yandex', name: 'Яндекс.Музыка', hint: 'треки напрямую (нужен вход)', color: 'yandex' },
+    { key: 'vk', name: 'ВКонтакте', hint: 'названия треков ВК по ссылке (нужен вход)', color: 'vk' },
     { key: 'kick', name: 'Kick', hint: 'чат и команды', color: 'kick' },
     { key: 'vkplay', name: 'VK Play Live', hint: 'чат (ссылка на канал)', color: 'vkplay' },
     { key: 'donationalerts', name: 'DonationAlerts', hint: 'донаты', color: 'money' },
@@ -1322,6 +1404,9 @@
     if (key === 'yandex') {
       return { on: Boolean(cfg.yandex?.cookie), who: cfg.yandex?.login || '' };
     }
+    if (key === 'vk') {
+      return { on: Boolean(S.adapters.vk?.loggedIn), who: S.adapters.vk?.login || '' };
+    }
     if (key === 'kick') {
       return { on: Boolean(S.adapters.kick?.connected), who: cfg.kick?.channel || '' };
     }
@@ -1336,6 +1421,16 @@
   }
 
   /** Кнопка «Войти»: в приложении — окно входа, в браузере — подсказка/форма. */
+  /** Ошибка заказа: если дело в ВК, объясняем понятно и ведём в аккаунты. */
+  function explainTrackError(err) {
+    const msg = String(err?.message || '');
+    if (/ВКонтакте|ВК Музык|audio\d|ВК не принял/i.test(msg)) {
+      return `${msg}\n\nВход во «ВКонтакте» — в Настройках, блок «Вход в аккаунты». `
+        + 'Он нужен только для названий треков ВК.';
+    }
+    return msg;
+  }
+
   async function doLogin(key) {
     // VK Play — не OAuth, а ссылка на канал
     if (key === 'vkplay') {
@@ -1387,7 +1482,7 @@
   }
 
   /** Сохранить полученный токен на сервере */
-  async function finishLogin(key, payload) {
+  async function finishLogin(key, payload, { quiet = false } = {}) {
     try {
       const res = await SH.api(`/api/login/${key}`, { method: 'POST', body: payload });
       SH.toast(`${key}: вход выполнен${res.login ? ` (${res.login})` : ''}`, 'ok');
@@ -1395,6 +1490,13 @@
       renderSettings();
     } catch (err) {
       SH.toast(`${key}: ${err.message}`, 'err');
+      if (!quiet) return;
+      // ВК: не приняли куки — окно входа уже закрыто, поэтому показываем,
+      // куда смотреть дальше, вместо сухого «unauthorized»
+      if (key === 'vk') {
+        SH.toast('Окно входа закрылось до конца входа. Нажмите «Войти» и дождитесь вашей ленты ВК — '
+          + 'пока видна страница логина, куки гостевые.', 'err');
+      }
     }
   }
 
@@ -1413,6 +1515,95 @@
    * Вход в Twitch токеном — путь без окна входа, а значит и без 2FA.
    * Токен нужен с правом channel:read:redemptions, иначе награды не работают.
    */
+  /**
+   * Вход «с наградами». Открывает страницу согласия Twitch, где видно, какие
+   * права запрашиваются. Лечит главную проблему: cookie из окна «Войти»
+   * наград не даёт, а без channel:manage:redemptions их нельзя создать.
+   */
+  async function authorizeTwitch() {
+    try {
+      const res = await SH.api('/api/twitch/authorize', { method: 'POST' });
+      const w = window.open(res.url, 'twitch-auth', 'width=560,height=780');
+      if (!w) {
+        // всплывающее окно заблокировано — показываем ссылку
+        SH.toast('Не удалось открыть окно — скопируйте ссылку из подсказки ниже', 'err');
+        const out = $('#rewardOut');
+        if (out) out.innerHTML = `<a href="${SH.esc(res.url)}" target="_blank" rel="noreferrer">Открыть страницу входа Twitch</a>`;
+        return;
+      }
+      SH.toast('Подтвердите доступ в открывшемся окне Twitch', 'ok');
+      // ждём, когда вход завершится, и обновляем состояние
+      const timer = setInterval(async () => {
+        if (w.closed) {
+          clearInterval(timer);
+          await loadState();
+          renderSettings();
+          SH.toast('Проверяю права на награды…', 'ok');
+          return;
+        }
+      }, 700);
+    } catch (err) {
+      // самая частая причина — нет Client ID/Secret: показываем точную инструкцию
+      SH.toast(err.message, 'err');
+      const out = $('#rewardOut');
+      if (out) {
+        out.innerHTML = 'Нужно один раз создать OAuth-приложение: '
+          + '<a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noreferrer">dev.twitch.tv/console/apps</a>'
+          + ' → Register Your Application, OAuth Redirect URL = '
+          + `<code>http://localhost:${location.port || 4555}/api/twitch/callback</code>`
+          + ', затем вставьте Client ID и Client Secret в настройках Twitch выше.';
+      }
+    }
+  }
+
+  /**
+   * «Как получить токен» — для тех, у кого нет доступа к 2FA.
+   *
+   * Проблема: Twitch требует 2FA для регистрации OAuth-приложения, а 2FA
+   * требует телефон, и SMS в Россию блокируются на стороне Twitch.
+   * Поэтому показываем два реальных пути без 2FA и без своего приложения.
+   */
+  function showTokenHelp() {
+    const port = location.port || 4555;
+    const back = document.createElement('div');
+    back.className = 'ask-back';
+    back.innerHTML = `
+      <div class="ask-box" style="max-width:640px">
+        <h3>Токен для наград без 2FA</h3>
+        <p class="muted small">Регистрация OAuth-приложения в Twitch требует 2FA, а 2FA требует
+          телефон (SMS в Россию Twitch блокирует). Эти два способа обходятся без приложения.</p>
+
+        <p><b>Способ 1 — официальная программа Twitch CLI</b> (проще всего, 5 минут)</p>
+        <ol class="muted small" style="margin:0 0 14px 18px;padding:0">
+          <li>Скачайте <a href="https://github.com/twitchdev/twitch-cli/releases" target="_blank" rel="noreferrer">twitch-cli</a> (Windows .exe)</li>
+          <li>В командной строке:</li>
+        </ol>
+        <pre class="ask-inp" style="user-select:all;white-space:pre-wrap">twitch token -u -s "channel:read:redemptions channel:manage:redemptions clips:edit"</pre>
+        <p class="muted small">Откроется браузер, нажмите «Authorize». В консоли появится токен —
+          скопируйте его и нажмите «Вставить токен».</p>
+
+        <p><b>Способ 2 — приложение со своим Client ID</b> (если есть коллега/друг с 2FA)</p>
+        <p class="muted small">Владелец OAuth-приложения может быть другим человеком — награды
+          всё равно будут на вашем канале. Впишите его Client ID/Secret и нажмите «Войти (награды)».</p>
+        <p class="muted small">Redirect URL для его приложения:
+          <code style="user-select:all">http://localhost:${port}/api/twitch/callback</code></p>
+
+        <p class="muted small">Где взять Client ID чужого приложения без создания своего —
+          в <a href="https://twitchapps.com/tmi/" target="_blank" rel="noreferrer">twitchapps.com/tmi</a>
+          (готовый сервис, выдаёт токен для чата). Для наград его прав не хватает, но для чата — работает.</p>
+
+        <div class="ask-actions">
+          <button class="btn ghost" data-no>Закрыть</button>
+          <button class="btn" data-yes>Вставить токен</button>
+        </div>
+      </div>`;
+    document.body.appendChild(back);
+    const close = () => back.remove();
+    back.querySelector('[data-no]').addEventListener('click', close);
+    back.querySelector('[data-yes]').addEventListener('click', () => { close(); loginTwitchByToken(); });
+    back.addEventListener('click', (e) => { if (e.target === back) close(); });
+  }
+
   async function loginTwitchByToken() {
     const token = await SH.ask({
       title: 'Вход в Twitch по токену',
@@ -1454,7 +1645,9 @@
             <small>${st.on ? `подключено${st.who ? ` · ${esc(st.who)}` : ''}` : esc(a.hint)}</small>
           </div>
           <button class="btn tiny" data-login="${a.key}">${st.on ? 'Перевойти' : 'Войти'}</button>
-          ${a.key === 'twitch' ? `<button class="btn ghost tiny" data-token="twitch">Вставить токен</button>` : ''}
+          ${a.key === 'twitch' ? `<button class="btn tiny" data-authorize="twitch" title="Вход через OAuth: даёт права на награды и клипы">Войти (награды)</button>
+            <button class="btn ghost tiny" data-token="twitch">Вставить токен</button>
+            <button class="btn ghost tiny" data-token-help="twitch" title="Как получить токен без 2FA">Как получить токен</button>` : ''}
           ${st.on ? `<button class="btn ghost tiny" data-logout="${a.key}">Выйти</button>` : ''}
         </div>`;
     }).join('');
@@ -1478,6 +1671,14 @@
     // или когда кнопка не смогла забрать токен с нужными правами.
     host.querySelectorAll('[data-token]').forEach((btn) => {
       btn.addEventListener('click', () => loginTwitchByToken());
+    });
+    // «Войти (награды)»: вход через OAuth-приложение — единственный способ
+    // получить права на награды. Обычное окно «Войти» даёт только чат.
+    host.querySelectorAll('[data-authorize]').forEach((btn) => {
+      btn.addEventListener('click', () => authorizeTwitch());
+    });
+    host.querySelectorAll('[data-token-help]').forEach((btn) => {
+      btn.addEventListener('click', () => showTokenHelp());
     });
     host.querySelectorAll('[data-logout]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -1520,19 +1721,25 @@
           // может не сработать вовсе — подсказываем вход токеном.
           const hint = p === 'twitch'
             ? ' Окно закрылось, токен не забран. Для Twitch надёжнее кнопка «Вставить токен».'
-            : ' Попробуйте «Войти» ещё раз.';
+            : p === 'vk'
+              ? ' Для ВК важно дождаться, пока в окне загрузится лента vk.com: куки выдаются именно после этого.'
+              : ' Попробуйте «Войти» ещё раз.';
           SH.toast(`${p}: вход не завершён.${hint}`, 'err');
         }
         return;
       }
       if (payload.error) { SH.toast(payload.error, 'err'); return; }
-      const { platform, token, cookie, extra } = payload;
-      if (!token && !cookie) {
+      // ВАЖНО: раньше отсюда брались только token/cookie/extra, и всё, что окно
+      // входа положило рядом (например, куки p + remixsid для ВК), терялось.
+      const { platform, token, cookie, extra, done, cancelled, error, ...rest } = payload;
+      if (!token && !cookie && platform !== 'vk') {
         SH.toast(`${platform}: токен не получен. ${platform === 'donatex' ? 'Вставьте external token из кабинета (Настройки → API и доступ).' : 'Попробуйте «Войти» ещё раз.'}`, 'err');
         return;
       }
-      const src = payload.source ? ` (${payload.source})` : '';
-      finishLogin(platform, { token, cookie, ...(extra || {}) });
+      // ВАЖНО: раньше здесь бодро писалось «токен получен», хотя это означало
+      // только «куки вытащены из окна». Принимает ли их сервис — знает лишь
+      // сервер. Теперь итог говорит сервер, а не окно входа.
+      finishLogin(platform, { token, cookie, ...(extra || {}), ...rest }, { quiet: true });
       if (payload.source) SH.toast(`${platform}: токен получен${src}`, 'ok');
     });
   }

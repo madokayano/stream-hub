@@ -44,6 +44,13 @@ const DEFAULT_CONFIG = {
   },
   youtube: { enabled: true, liveId: '', cookie: '' },
   yandex: { cookie: '', login: '' },   // вход в Яндекс.Музыку (нужен для прямого чтения)
+  /**
+   * Вход во «ВКонтакте». Нужен, чтобы по ссылке вида
+   * vk.com/audio-123_456 узнать НАЗВАНИЕ трека: в самой ссылке только номер.
+   * p — кука домена login.vk.ru, remixsid — домена vk.ru; без обеих ВК
+   * не выдаёт токен.
+   */
+  vk: { cookie: '', p: '', remixsid: '', remixnsid: '', remixdsid: '', login: '', userId: '' },
   kick: { enabled: false, channel: '', sessionToken: '', xsrf: '' },
   vkplay: { enabled: false, channelUrl: '', wsUrl: '', note: 'Официального chat-API нет — используйте вебхук/custom-адаптер' },
   donations: {
@@ -112,9 +119,14 @@ const DEFAULT_CONFIG = {
     maxDurationSec: 600,
     autoplay: true,
   },
-  /** совместимость со старыми сборками */
+  /**
+   * Клипы. Раньше здесь стояло autoCreate: false, а в сохранённом config.json
+   * (и в панели) было true — поэтому кнопка «Сделать клип» и команда !clip
+   * на чистой установке падали с «Авто-создание клипов выключено».
+   * По умолчанию включено — это то, что ожидается от панели.
+   */
   clips: {
-    autoCreate: false,
+    autoCreate: true,
     fromDonation: true,
     interrupt: true,
     cooldownSec: 0,
@@ -127,6 +139,18 @@ const DEFAULT_CONFIG = {
     rewardCost: 1000,
     rewardId: '',
     pollSeconds: 12,
+    /**
+     * «Баллы списываются сразу» — это галочка «Skip Reward Requests Queue»
+     * (выполнять заказ сразу, не спрашивая подтверждения). Включать/выключать
+     * её можно прямо из программы, но:
+     *  • включить можно только с правом channel:manage:redemptions;
+     *  • без этого права баллы не вернуть автоматически, если трек не встал.
+     */
+    skipQueue: true,
+    /** Предупреждение о невозвратных баллах показывать только один раз */
+    skipQueueWarned: false,
+    /** Куда ставить трек за баллы, если у награды несколько действий (пунктов) */
+    rewardAction: 'track',
   },
   goal: {
     enabled: true,

@@ -42,6 +42,64 @@ class TwitchAdapter {
     return value.startsWith('oauth:') ? value : `oauth:${value}`;
   }
 
+  /**
+   * Права, без которых не работают награды и клипы.
+   * ВАЖНО: cookie auth-token из окна «Войти» и права на чат (chat:read/chat:edit)
+   * награды НЕ дают — нужны именно channel:manage:redemptions и
+   * channel:read:redemptions, а их выдаёт только OAuth-приложение Twitch.
+   */
+  static REWARD_SCOPES = ['channel:read:redemptions', 'channel:manage:redemptions'];
+
+  /** Есть ли у токена права на награды (по списку scopes из validate) */
+  static hasRewardScopes(scopes) {
+    return TwitchAdapter.REWARD_SCOPES.every((s) => (scopes || []).includes(s));
+  }
+
+  /**
+   * Меняет просроченный access token на новый (если сохранён refresh token).
+   * Без этого токен «жил» 60 дней и потом молча ломался: награды и клипы
+   * переставали работать, а панель не понимала, почему.
+   */
+  async refreshAccessToken() {
+    const auth = this.state.twitchAuth || {};
+    if (!auth.refreshToken) return false;
+    const clientId = auth.clientId || this.cfg().clientId;
+    const clientSecret = this.cfg().clientSecret || auth.clientSecret;
+    if (!clientId || !clientSecret) return false;
+
+    try {
+      const body = new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: auth.refreshToken,
+        client_id: clientId,
+        client_secret: clientSecret,
+      });
+      const res = await fetch('https://id.twitch.tv/oauth2/token', { method: 'POST', body });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.access_token) {
+        // refresh истёк или отозван — нужен повторный вход
+        this.logger.warn(`[twitch] токен не обновился: ${json.message || res.status}. Нужен повторный вход`);
+        return false;
+      }
+      this.state.saveTwitchAuth({
+        accessToken: json.access_token,
+        refreshToken: json.refresh_token || auth.refreshToken,
+        expiresAt: Date.now() + (Number(json.expires_in) || 0) * 1000,
+      });
+      this.logger.info('[twitch] access token обновлён автоматически');
+      return true;
+    } catch (err) {
+      this.logger.warn(`[twitch] не смог обновить токен: ${err.message}`);
+      return false;
+    }
+  }
+
+  /** Истечёт ли токен в ближайшие сутки (тогда обновляем заранее) */
+  get tokenExpiringSoon() {
+    const exp = Number(this.state.twitchAuth?.expiresAt) || 0;
+    return exp > 0 && exp - Date.now() < 24 * 60 * 60 * 1000;
+  }
+
   identity() {
     const { username, channel } = this.cfg();
     const oauth = this.normalizeOauth(this.chatToken);
@@ -277,23 +335,39 @@ class TwitchAdapter {
   async helix(pathname, { method = 'GET', body, query } = {}) {
     await this.ensureIdentity();
     if (!this.accessToken || !this.clientId) throw new Error('Нет OAuth-токена Twitch (нужен вход через Twitch)');
+
+    // токен истекает — обновляем заранее, не дожидаясь 401
+    if (this.tokenExpiringSoon) await this.refreshAccessToken();
+
     const url = new URL(`https://api.twitch.tv/helix/${pathname}`);
     for (const [k, v] of Object.entries(query || {})) if (v !== undefined) url.searchParams.set(k, v);
-    const res = await fetch(url, {
+
+    const call = (token) => fetch(url, {
       method,
       headers: {
         'Client-Id': this.clientId,
-        Authorization: `Bearer ${this.accessToken}`,
+        Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
       body: body ? JSON.stringify(body) : undefined,
     });
+
+    let res = await call(this.accessToken);
+    // 401 = токен просрочен. Если есть refresh token — меняем и повторяем один раз.
+    if (res.status === 401 && await this.refreshAccessToken()) {
+      res = await call(this.accessToken);
+    }
     const json = await res.json().catch(() => ({}));
     if (!res.ok) {
       const detail = json.message || json.error || '';
       let text;
       if (res.status === 401) {
         text = 'Twitch не принял токен (401). Войдите в Twitch заново — Настройки → Вход в аккаунты';
+      } else if (res.status === 403) {
+        // самая частая причина: токен из окна входа (cookie) — у него нет прав на награды
+        text = 'У токена нет прав на награды (403). Нужен вход через «Войти (награды)» — '
+          + 'права channel:read:redemptions + channel:manage:redemptions. '
+          + 'Обычная кнопка «Войти» даёт только права на чат.';
       } else if (res.status === 404) {
         text = `Twitch не нашёл данные (404) в ${pathname}. `
           + 'Обычно это значит: канал не партнёр/аффилиат, либо неверно определён канал';
@@ -350,20 +424,30 @@ class TwitchAdapter {
     return steps;
   }
 
-  async ensureTrackReward({ title = 'Заказать трек', cost = 1000, prompt } = {}) {
+  async ensureTrackReward({ title = 'Заказать трек', cost = 1000, prompt, skipQueue = true } = {}) {
     const user = await this.resolveBroadcaster();
     const list = await this.helix('channel_points/custom_rewards', {
       query: { broadcaster_id: user.id },
     });
     const existing = (list.data || []).find((r) => r.title.toLowerCase() === String(title).toLowerCase());
     if (existing) {
-      // обновим цену и текст, если изменились в настройках
+      // обновим цену, текст и режим «списывать сразу», если изменились в настройках
+      const patch = {};
       if (Number(existing.cost) !== Number(cost)) {
+        patch.cost = Number(cost);
+        patch.prompt = prompt || existing.prompt;
+        patch.is_enabled = true;
+      }
+      if (Boolean(existing.should_redemptions_skip_request_queue) !== Boolean(skipQueue)) {
+        patch.should_redemptions_skip_request_queue = Boolean(skipQueue);
+      }
+      if (Object.keys(patch).length) {
+        // .catch: награда из кабинета Twitch не обновляется — но заказ работает и так
         await this.helix('channel_points/custom_rewards', {
           method: 'PATCH',
           query: { broadcaster_id: user.id, id: existing.id },
-          body: { cost: Number(cost), prompt: prompt || existing.prompt, is_enabled: true },
-        }).catch(() => null);
+          body: patch,
+        }).catch((err) => this.logger.warn(`[twitch] награду не удалось обновить: ${err.message}`));
       }
       return existing;
     }
@@ -376,7 +460,7 @@ class TwitchAdapter {
         prompt: prompt || 'Ссылка на трек (YouTube, Яндекс, Spotify, ВК) или название',
         is_enabled: true,
         is_user_input_required: true,
-        should_redemptions_skip_request_queue: true,
+        should_redemptions_skip_request_queue: Boolean(skipQueue),
       },
     });
     return created?.data?.[0] || null;
@@ -417,6 +501,55 @@ class TwitchAdapter {
     }
   }
 
+  /**
+   * Награда с «Skip Reward Requests Queue» — баллы списываются сразу,
+   * подтверждать вручную не нужно.
+   *
+   * Включить/выключить это у УЖЕ существующей награды может только тот
+   * Client-Id, который её создал. Награду, созданную в кабинете Twitch,
+   * обновить нельзя — для неё отдаём понятный отказ, а не 403 из глубины.
+   */
+  async setSkipQueue(rewardId, value = true, { reward = null } = {}) {
+    const user = await this.resolveBroadcaster();
+    // узнать текущее состояние, чтобы не дёргать Twitch зря
+    let current = reward;
+    if (!current) {
+      const list = await this.listRewards();
+      current = list.find((r) => String(r.id) === String(rewardId)) || null;
+    }
+    if (!current) throw new Error('Награда не найдена в канале — обновите список наград');
+    if (Boolean(current.should_redemptions_skip_request_queue) === Boolean(value)) {
+      return { reward: current, changed: false, skipQueue: Boolean(value) };
+    }
+    try {
+      const json = await this.helix('channel_points/custom_rewards', {
+        method: 'PATCH',
+        query: { broadcaster_id: user.id, id: rewardId },
+        body: { should_redemptions_skip_request_queue: Boolean(value) },
+      });
+      return { reward: json.data?.[0] || current, changed: true, skipQueue: Boolean(value) };
+    } catch (err) {
+      if (err.status === 403 || err.status === 401) {
+        const e = new Error(
+          'Twitch не дал включить «баллы списываются сразу»: награду создал не этот Client-Id '
+          + '(например, она создана в кабинете Twitch) либо у токена нет права '
+          + 'channel:manage:redemptions. Включите галочку «Skip Reward Requests Queue» '
+          + 'в кабинете канала вручную — программа будет работать и так.',
+        );
+        e.needsManageScope = true;
+        throw e;
+      }
+      if (err.status === 404) {
+        throw new Error(
+          'Twitch не знает такую награду для этого приложения (404). '
+          + 'Скорее всего, награда создана в кабинете Twitch — её нельзя менять из программы. '
+          + 'Включите «Skip Reward Requests Queue» в кабинете вручную.',
+        );
+      }
+      throw err;
+    }
+  }
+
   async listRewards() {
     const user = await this.resolveBroadcaster();
     const json = await this.helix('channel_points/custom_rewards', { query: { broadcaster_id: user.id } });
@@ -427,17 +560,35 @@ class TwitchAdapter {
    * Забрать НЕВЫПОЛНЕННЫЕ награды (redemptions со статусом UNFULFILLED).
    * Вызывается по таймеру: так работает заказ без команд и без вебхуков.
    */
-  async pendingRedemptions(rewardId) {
+  async pendingRedemptions(rewardId, status = 'UNFULFILLED') {
     const user = await this.resolveBroadcaster();
     const json = await this.helix('channel_points/custom_rewards/redemptions', {
       query: {
         broadcaster_id: user.id,
         reward_id: rewardId,
-        status: 'UNFULFILLED',
+        status,
         first: '20',
       },
     });
     return json.data || [];
+  }
+
+  /**
+   * Новые заказы независимо от того, как устроена награда.
+   *
+   * Зачем: награда с галочкой «Skip Reward Requests Queue» получает статус
+   * FULFILLED СРАЗУ — подтверждать вручную ничего не нужно, но запрос
+   * «покажи UNFULFILLED» её не вернёт. Раньше опрашивался только UNFULFILLED,
+   * поэтому при такой награде заказы терялись все до одного.
+   */
+  async newRedemptions(rewardId) {
+    const [pending, fulfilled] = await Promise.all([
+      this.pendingRedemptions(rewardId, 'UNFULFILLED').catch(() => []),
+      this.pendingRedemptions(rewardId, 'FULFILLED').catch(() => []),
+    ]);
+    return [...pending, ...fulfilled].sort(
+      (a, b) => new Date(a.redeemed_at || 0) - new Date(b.redeemed_at || 0),
+    );
   }
 
   /** Отметить награду выполненной (или отменить и вернуть баллы) */

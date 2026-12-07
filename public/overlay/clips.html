@@ -69,6 +69,9 @@
   }
 
   function show(clip) {
+    // клип без id/ссылки (например, просто трек с флагом isClip) показывать
+    // нечем — раньше оверлей «зависал» на нём на 30 секунд и пропускал следующие
+    if (!clip || (!clip.clipId && !clip.url)) { drain(); return; }
     busy = true;
     const el = buildFrame(clip);
     stage.innerHTML = '';
@@ -91,7 +94,7 @@
   }
 
   function enqueue(payload) {
-    const key = `${payload.platform}:${payload.clipId}`;
+    const key = `${payload.platform}:${payload.clipId || payload.url || ''}`;
     if (key === lastClipKey) return;
     lastClipKey = key;
     queue.push(payload);
@@ -99,15 +102,17 @@
   }
 
   SH.connect((p) => {
-    if (p.type === 'clip') enqueue(p.payload);
-    // клип, поставленный напрямую в плеер (без доната) — тоже показываем
-    if (p.type === 'player' && p.payload?.current?.isClip && p.payload.current.id !== lastClipKey) {
+    if (p.type === 'clip') { enqueue(p.payload); return; }
+    // Клип, поставленный напрямую в плеер (без доната) — тоже показываем,
+    // но только если это настоящий клип (есть clipId или ссылка).
+    const cur = p.type === 'player' ? p.payload?.current : null;
+    if (cur?.isClip && (cur.clipId || cur.url) && `${cur.source}:${cur.clipId || cur.url}` !== lastClipKey) {
       enqueue({
-        platform: p.payload.current.source,
-        clipId: p.payload.current.clipId,
-        url: p.payload.current.url,
-        user: p.payload.current.requestedBy,
-        title: p.payload.current.title,
+        platform: cur.source,
+        clipId: cur.clipId,
+        url: cur.url,
+        user: cur.requestedBy,
+        title: cur.title,
       });
     }
   });

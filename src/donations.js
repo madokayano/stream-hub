@@ -238,9 +238,9 @@ class DonationHub {
    */
   /** Применить новые токены без перезапуска программы */
   async restart() {
-    try { await this.dx?.stop?.(); } catch { /* старый хаб мог уже упасть */ }
+    try { this.stop(); } catch { /* старый хаб мог уже упасть */ }
     this.dx = null;
-    await this.start();
+    try { this.start(); } catch (err) { this.logger?.warn?.(`[donate] перезапуск: ${err.message}`); }
   }
 
   async startDonateX() {

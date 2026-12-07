@@ -96,6 +96,8 @@ class TrackQueue {
       provider: info.source || info.kind || 'unknown',
       providerLabel: { youtube: 'YouTube', yandex: 'Яндекс.Музыка', spotify: 'Spotify', vk: 'ВК Музыка', soundcloud: 'SoundCloud', local: 'свой файл', file: 'свой файл' }[info.source] || info.source || 'источник',
       audioUrl: info.audioUrl || null,
+      // ВК проверяет Referer у файлов — прокси подставит его при раздаче
+      streamHeaders: info.streamHeaders || null,
       createdAt: Date.now(),
     };
     this.push(track);
@@ -119,6 +121,26 @@ class TrackQueue {
     this.broadcast();
     if (track) this.bus.emitEvent('track-started', track);
     if (!track && cfg.autoPlay) this.bus.emitEvent('track-idle', {});
+    return track;
+  }
+
+  /** Вернуться к предыдущему треку (из истории). Текущий возвращается в начало очереди. */
+  prev() {
+    if (!this.history.length) return null;
+    const last = this.history.shift();
+    if (this.current) {
+      // отыгранный текущий — назад в очередь первым, чтобы не потерялся
+      this.queue.unshift({ ...this.current, finishedAt: undefined, elapsed: undefined });
+    }
+    const track = { ...last };
+    delete track.finishedAt;
+    delete track.elapsed;
+    this.current = track;
+    this.startedAt = Date.now();
+    this.paused = false;
+    this.pausedAt = null;
+    this.broadcast();
+    this.bus.emitEvent('track-started', track);
     return track;
   }
 

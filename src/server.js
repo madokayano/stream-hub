@@ -23,6 +23,7 @@ const { ClipService } = require('./clips');
 const { CommandEngine } = require('./commands');
 const goal = require('./goal');
 const { PointsRewards } = require('./rewards');
+const { preflight } = require('./preflight');
 
 /**
  * Логгер: пишет и в консоль, и в файл data/stream-hub.log.
@@ -156,6 +157,57 @@ function createApp({ demo = false } = {}) {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: true }));
+
+  // Ошибки разбора JSON: по умолчанию Express отдаёт HTML со стектрейсом
+  // (и засоряет журнал). Нам нужен обычный JSON, как у остальных API.
+  app.use((err, req, res, next) => {
+    if (err && (err.type === 'entity.parse.failed' || err instanceof SyntaxError)) {
+      return res.status(400).json({ ok: false, error: 'Некорректный JSON в запросе' });
+    }
+    return next(err);
+  });
+
+  /**
+   * ВАЖНО: /api/state отдаёт токены замаскированными (''/«•••»), а панель
+   * отправляет все поля формы обратно при каждом «Сохранить». Без этой чистки
+   * маска затирала настоящие токены — и после любого сохранения настроек
+   * отваливались донаты, Kick и YouTube. Пустые/маскированные значения
+   * поэтому НЕ применяем, оставляем то, что уже сохранено.
+   */
+  const MASK_RE = /^(•+|•{2,}|•••)$/;
+  function stripMaskedTokens(patch, current) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch;
+    const out = { ...patch };
+    for (const [k, v] of Object.entries(out)) {
+      const cur = current?.[k];
+      if (typeof v === 'string') {
+        if (MASK_RE.test(v.trim()) || (v.trim() === '' && typeof cur === 'string' && cur !== '')) {
+          out[k] = cur ?? '';
+        }
+      } else if (v && typeof v === 'object') {
+        out[k] = stripMaskedTokens(v, cur);
+      }
+    }
+    return out;
+  }
+
+  /** Конфиг для интерфейса: токены и cookie наружу не отдаём, только флаги. */
+  function publicConfig() {
+    const c = JSON.parse(JSON.stringify(state.config));
+    if (c.twitch) { c.twitch.oauth = ''; c.twitch.userOauth = ''; c.twitch.clientSecret = ''; }
+    if (c.youtube) c.youtube.cookie = '';
+    if (c.yandex) c.yandex.cookie = '';
+    if (c.vk) { c.vk.cookie = ''; c.vk.p = ''; c.vk.remixsid = ''; c.vk.remixnsid = ''; c.vk.remixdsid = ''; }
+    if (c.kick) { c.kick.sessionToken = ''; c.kick.xsrf = ''; }
+    if (c.donations) {
+      for (const k of ['donationAlerts', 'donatePay', 'donateX']) {
+        if (c.donations[k]?.token) c.donations[k].token = '•••';
+      }
+      if (c.donations.webhookSecret) c.donations.webhookSecret = '•••';
+    }
+    return c;
+  }
+
   // Статика. Кэш отключён для js/css/html: иначе после обновления версии
   // OBS и браузер продолжают показывать старый интерфейс (это уже мешало).
   app.use(express.static(path.join(__dirname, '..', 'public'), {
@@ -179,19 +231,7 @@ function createApp({ demo = false } = {}) {
 
   // ── состояние / конфиг ───────────────────────────────────────────────────
   app.get('/api/state', (req, res) => ok(res, {
-    config: (() => {
-      // токены наружу не отдаём: интерфейсу достаточно флагов в adapters
-      const c = JSON.parse(JSON.stringify(state.config));
-      if (c.twitch) { c.twitch.oauth = ''; c.twitch.userOauth = ''; c.twitch.clientSecret = ''; }
-      if (c.youtube) c.youtube.cookie = '';
-      if (c.kick) { c.kick.sessionToken = ''; c.kick.xsrf = ''; }
-      if (c.donations) {
-        for (const k of ['donationAlerts', 'donatePay', 'donateX']) {
-          if (c.donations[k]?.token) c.donations[k].token = '•••';
-        }
-      }
-      return c;
-    })(),
+    config: publicConfig(),
     player: player.snapshot(),
     clips: clips.summary(),
     pointsTop: state.topPoints(10),
@@ -201,6 +241,7 @@ function createApp({ demo = false } = {}) {
       youtube: { connected: youtube.connected, loggedIn: Boolean(state.config.youtube.cookie), liveId: state.config.youtube.liveId },
       kick: { connected: kick.connected, loggedIn: Boolean(state.config.kick.sessionToken) },
       vkplay: { connected: vkplay.connected },
+      vk: { loggedIn: player.resolver.vk.hasLogin, login: state.config.vk?.login || '' },
       donatex: { connected: Boolean(donations.dx), enabled: Boolean(state.config.donations.donateX?.enabled) },
       donationalerts: { enabled: Boolean(state.config.donations.donationAlerts?.enabled), hasToken: Boolean(state.config.donations.donationAlerts?.token) },
       donatepay: { enabled: Boolean(state.config.donations.donatePay?.enabled), hasToken: Boolean(state.config.donations.donatePay?.token) },
@@ -221,8 +262,9 @@ function createApp({ demo = false } = {}) {
   }));
 
   app.put('/api/config', wrap(async (req, res) => {
-    state.updateConfig(req.body || {});
-    ok(res, { config: state.config });
+    const patch = stripMaskedTokens(req.body || {}, state.config);
+    state.updateConfig(patch);
+    ok(res, { config: publicConfig() });
   }));
 
   /**
@@ -249,6 +291,10 @@ function createApp({ demo = false } = {}) {
         accessToken: token.replace(/^oauth:/, ''),
         clientId: info.clientId || '',
         userId: info.userId || '',
+        login: info.login || '',
+        scopes: info.scopes || [],
+        // срок жизни токена: по нему включается автопродление
+        expiresAt: info.expiresIn ? Date.now() + Number(info.expiresIn) * 1000 : 0,
       });
     }
 
@@ -256,13 +302,20 @@ function createApp({ demo = false } = {}) {
     twitch.stop(); twitch.start();
     setTimeout(() => { try { twitch.start(); } catch {} }, 600);
 
+    const scopes = info.scopes || [];
+    const rewardsReady = TwitchAdapter.hasRewardScopes(scopes);
     ok(res, {
       login: info.login,
       userId: info.userId,
-      scopes: info.scopes,
+      scopes,
       role,
       channel: state.config.twitch.channel,
       username: state.config.twitch.username,
+      // interface shouldn't guess: сразу говорим, хватает ли прав на награды
+      rewardsReady,
+      rewardsHint: rewardsReady ? '' : (scopes.length === 0
+        ? 'Этот токен без прав (cookie от сайта) — награды и клипы работать не будут'
+        : 'В токене нет channel:manage:redemptions — создать награду не получится'),
     });
   }));
 
@@ -281,7 +334,7 @@ function createApp({ demo = false } = {}) {
     const channel = String(b.channel || '').trim();
     const login = String(b.login || '').trim();
 
-    const known = ['twitch', 'kick', 'youtube', 'yandex', 'vkplay', 'donationalerts', 'donatex', 'donatepay'];
+    const known = ['twitch', 'kick', 'youtube', 'yandex', 'vk', 'vkplay', 'donationalerts', 'donatex', 'donatepay'];
     if (!known.includes(platform)) throw new Error(`Неизвестная платформа: ${platform}`);
 
     if (platform === 'twitch') {
@@ -319,6 +372,47 @@ function createApp({ demo = false } = {}) {
       return ok(res, { platform, login });
     }
 
+    /**
+     * ВКонтакте: принимает куки из окна входа (p + remixsid) и сразу
+     * проверяет, что из них получается токен. Нужен только для того,
+     * чтобы узнать название трека по ссылке на аудиозапись.
+     */
+    if (platform === 'vk') {
+      const jar = String(cookie || '');
+      const p = String(b.p || '').trim();
+      const remixsid = String(b.remixsid || '').trim();
+      // ВК выдаёт remixsid и анониму — настоящий вход узнаём по remixuserid/remixlogin
+      if (!b.userId && !login) {
+        throw new Error(
+          'ВКонтакте: окно закрылось до завершения входа (куки гостевые). '
+          + 'Нажмите «Войти» ещё раз и дождитесь, пока в окне загрузится ВАША лента '
+          + 'и аватарка — только после этого программа их забирает.',
+        );
+      }
+      if (!remixsid && !jar) throw new Error('Не получили куки ВКонтакте из окна входа');
+      const prev = state.config.vk || {};
+      state.updateConfig({ vk: {
+        cookie: jar,
+        p,
+        remixsid: remixsid || (b.remixnsid || '') || (b.remixdsid || ''),
+        remixnsid: String(b.remixnsid || ''),
+        remixdsid: String(b.remixdsid || ''),
+        login: login || prev.login || '',
+        userId: String(b.userId || ''),
+      } });
+      // сбрасываем кэш резолвера: старые куки больше не действуют
+      try { player.resolver.vk.token = ''; player.resolver.vk.cache.clear(); } catch { /* ignore */ }
+      const chk = await player.resolver.vk.checkLogin();
+      if (!chk.ok) {
+        // не приняли — возвращаем прежние куки, чтобы не сломать рабочий вход
+        state.updateConfig({ vk: prev });
+        try { player.resolver.vk.token = ''; } catch { /* ignore */ }
+        throw new Error(`ВКонтакте: ${chk.error}. Откройте окно входа ещё раз и дождитесь, пока загрузится лента ВК.`);
+      }
+      logger.info(`[vk] вход выполнен${login ? ` (${login})` : ''} — названия треков будут из ВК`);
+      return ok(res, { platform, login: login || state.config.vk?.login || '', checked: true });
+    }
+
     if (platform === 'donatex') {
       if (!token) throw new Error('Не получили токен DonateX. Откройте кабинет → Настройки → API и доступ, скопируйте токен и вставьте вручную');
       const check = await donations.checkDonateX(token);
@@ -330,13 +424,6 @@ function createApp({ demo = false } = {}) {
     if (platform === 'donationalerts') {
       if (!token) throw new Error('Не получили токен DonationAlerts из окна входа');
       state.updateConfig({ donations: { donationAlerts: { enabled: true, token } } });
-      donations.stop(); donations.start();
-      return ok(res, { platform });
-    }
-
-    if (platform === 'donatex') {
-      if (!token) throw new Error('Не получили токен DonateX из окна входа');
-      state.updateConfig({ donations: { donateX: { enabled: true, token } } });
       donations.stop(); donations.start();
       return ok(res, { platform });
     }
@@ -364,11 +451,19 @@ function createApp({ demo = false } = {}) {
     const p = String(req.params.platform || '').toLowerCase();
     if (p === 'twitch') {
       state.updateConfig({ twitch: { oauth: '', userOauth: '' } });
-      state.saveTwitchAuth({ accessToken: '', clientId: '', userId: '' });
+      // ВАЖНО: раньше refreshToken и expiresAt оставались — после «Выйти»
+      // токен продолжал обновляться сам, и доступ фактически не пропадал.
+      state.saveTwitchAuth({
+        accessToken: '', refreshToken: '', expiresAt: 0, scopes: [],
+        clientId: '', userId: '', login: '',
+      });
       twitch.stop();
     } else if (p === 'kick') {
       state.updateConfig({ kick: { sessionToken: '', xsrf: '' } });
       kick.stop();
+    } else if (p === 'vk') {
+      state.updateConfig({ vk: { cookie: '', p: '', remixsid: '', remixnsid: '', remixdsid: '', login: '', userId: '' } });
+      try { player.resolver.vk.token = ''; player.resolver.vk.cache.clear(); } catch { /* ignore */ }
     } else if (p === 'youtube') {
       state.updateConfig({ youtube: { cookie: '' } });
       youtube.stop();
@@ -546,20 +641,63 @@ function createApp({ demo = false } = {}) {
 
   app.get('/api/player', (req, res) => ok(res, { player: player.snapshot() }));
 
+  /**
+   * Понятные подсказки вместо технических ошибок.
+   * Чаще всего трек не встаёт по четырём причинам — их и объясняем словами,
+   * а не сообщением вида «No formats found».
+   */
+  function explainTrackFailure(err, query) {
+    const msg = String(err?.message || '');
+    if (err?.needsVkLogin) return msg; // уже написано по-человечески
+    if (/yt-dlp не найден|нужен yt-dlp|Для поиска по названию/i.test(msg)) {
+      return 'Чтобы искать треки по названию, нужен yt-dlp. Вкладка «Треки» → «Скачать yt-dlp» '
+        + '(или вставьте прямую ссылку на YouTube).';
+    }
+    if (/not a bot|Sign in to confirm/i.test(msg)) {
+      return 'YouTube просит подтвердить, что вы не робот. Настройки → «Вход в аккаунты» → '
+        + '«Войти» у YouTube: программа передаст cookies поисковику.';
+    }
+    if (/403|Forbidden/i.test(msg)) {
+      return 'Источник отклонил запрос (403). Обычно помогает вход в аккаунт этой платформы '
+        + 'или другая ссылка.';
+    }
+    if (/Очередь заполнена/i.test(msg)) {
+      return msg + ' Подождите, пока отыграет текущий трек, или нажмите «Пропустить».';
+    }
+    if (/длиннее лимита/i.test(msg)) return msg + ' Лимит меняется в настройках треков.';
+    if (/Не нашли/i.test(msg)) {
+      return msg + ' Попробуйте вписать «исполнитель — название» иначе или вставьте ссылку на YouTube.';
+    }
+    if (!/^https?:/i.test(String(query || ''))) {
+      return `${msg}. Подсказка: можно вставить ссылку (YouTube, SoundCloud, ВК) или написать `
+        + '«исполнитель — название».';
+    }
+    return msg;
+  }
+
   app.post('/api/tracks', wrap(async (req, res) => {
     const { query, user } = req.body || {};
     if (!query) throw new Error('Укажите ссылку или название');
-    const track = await player.request({
-      query,
-      user: user || 'стример',
-      platform: 'manual',
-      via: req.body.via || 'manual',
-    });
-    ok(res, { track, player: player.snapshot() });
+    try {
+      const track = await player.request({
+        query,
+        user: user || 'стример',
+        platform: 'manual',
+        via: req.body.via || 'manual',
+      });
+      ok(res, { track, player: player.snapshot() });
+    } catch (err) {
+      const text = explainTrackFailure(err, query);
+      // в журнал — исходный текст (для разбора), в панель — понятный
+      logger.warn(`[tracks] не добавлен «${String(query).slice(0, 80)}»: ${err.message}`);
+      const clean = new Error(text);
+      clean.status = err.status;
+      throw clean;
+    }
   }));
 
   app.post('/api/tracks/next', (req, res) => { const t = player.queue; player.next(); ok(res, { player: player.snapshot(), was: t.length }); });
-  app.post('/api/tracks/prev', (req, res) => { ok(res, { player: player.snapshot() }); });
+  app.post('/api/tracks/prev', (req, res) => { const track = player.prev(); ok(res, { player: player.snapshot(), track }); });
   app.post('/api/tracks/pause', (req, res) => { player.pause(req.body?.value); ok(res, { player: player.snapshot() }); });
   app.post('/api/tracks/seek', (req, res) => { player.seek(req.body?.seconds); ok(res, { player: player.snapshot() }); });
   app.post('/api/tracks/clear', (req, res) => { player.clear(); ok(res); });
@@ -627,6 +765,10 @@ function createApp({ demo = false } = {}) {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
         Accept: '*/*',
       };
+      // у части источников (ВК Музыка) файл отдаётся только со «своим» Referer
+      if (track?.streamHeaders && typeof track.streamHeaders === 'object') {
+        Object.assign(headers, track.streamHeaders);
+      }
       // googlevideo требует совпадения диапазона и не любит чужой Referer
       if (req.headers.range) headers.Range = req.headers.range;
 
@@ -654,8 +796,28 @@ function createApp({ demo = false } = {}) {
       if (!upstream.headers.get('accept-ranges')) res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Cache-Control', 'no-store');
 
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      res.end(buf);
+      /**
+       * ВАЖНО: раньше здесь было `await upstream.arrayBuffer()` — весь трек
+       * целиком загружался в оперативную память ПЕРЕД отправкой в OBS.
+       * Для трёхминутного mp3 это десятки мегабайт на каждый запрос,
+       * а OBS запрашивает файл заново при перемотке и после каждого
+       * переподключения — программа могла съесть гигабайты памяти
+       * и подтормаживать прямо в эфире.
+       *
+       * Теперь тело переливается потоком: память занята только буфером
+       * одного куска, а звук начинает играть сразу, не дожидаясь
+       * полной загрузки файла.
+       */
+      if (!upstream.body) { res.end(); return; }
+      const { Readable } = require('stream');
+      const stream = Readable.fromWeb(upstream.body);
+      // клиент закрыл плеер/перемотал — не держим соединение с источником
+      res.on('close', () => { try { stream.destroy(); } catch { /* ignore */ } });
+      stream.on('error', (err) => {
+        logger.warn(`[stream] ${track?.title || req.params.id}: ${err.message}`);
+        if (!res.headersSent) fail(res, err, 502); else res.end();
+      });
+      stream.pipe(res);
     } catch (err) {
       if (!res.headersSent) fail(res, err, 502);
     }
@@ -735,9 +897,20 @@ function createApp({ demo = false } = {}) {
     ok(res, { user, platform, points: next });
   }));
 
-  // ── OAuth Twitch (PKCE-free public client flow, implicit для простоты) ────
+  // ── OAuth Twitch: вход по коду с НУЖНЫМИ правами ─────────────────────────
   let oauthState = null;
   const redirectUri = (port) => `http://localhost:${port}/api/twitch/callback`;
+
+  /**
+   * Права, которые реально нужны программе.
+   * ВАЖНО: раньше запрашивался только channel:read:redemptions — читать награды
+   * можно, а СОЗДАТЬ и ОТМЕТИТЬ выполненной нельзя (для этого нужно
+   * channel:manage:redemptions). Из-за этого «Создать награду» падало с 403.
+   */
+  const TWITCH_SCOPES = [
+    'chat:read', 'chat:edit', 'clips:edit',
+    'channel:read:redemptions', 'channel:manage:redemptions',
+  ].join(' ');
 
   app.get('/api/twitch/oauth-url', (req, res) => {
     const clientId = state.config.twitch.clientId;
@@ -747,10 +920,48 @@ function createApp({ demo = false } = {}) {
     url.searchParams.set('client_id', clientId);
     url.searchParams.set('redirect_uri', redirectUri(state.config.port));
     url.searchParams.set('response_type', 'code');
-    url.searchParams.set('scope', 'chat:read chat:edit clips:edit channel:read:redemptions');
+    url.searchParams.set('scope', TWITCH_SCOPES);
     url.searchParams.set('state', oauthState);
     ok(res, { url: url.toString() });
   });
+
+  /**
+   * Вход «с наградами» одним нажатием.
+   *
+   * Почему нужен отдельный вход: окно «Войти» забирает cookie auth-token.
+   * Для чата этого хватает, но награды он не даёт НИКОГДА — у cookie нет
+   * scopes. Права на награды выдаёт только OAuth-приложение Twitch.
+   *
+   * Приложения через API создать нельзя, поэтому здесь два случая:
+   *  • Client ID/Secret уже есть в настройках → возвращаем ссылку на согласие;
+   *  • нет → 400 с точной инструкцией (redirect URL подставляем готовый).
+   * Пользователю остаётся один раз вставить ID/Secret, дальше вход в один клик.
+   */
+  app.post('/api/twitch/authorize', wrap(async (req, res) => {
+    const clientId = String(state.config.twitch.clientId || '').trim();
+    const clientSecret = String(state.config.twitch.clientSecret || '').trim();
+    if (!clientId || !clientSecret) {
+      const err = new Error(
+        'Для наград нужно OAuth-приложение Twitch (один раз). Откройте dev.twitch.tv/console/apps → '
+        + 'Register Your Application, в поле OAuth Redirect URL вставьте '
+        + `${redirectUri(state.config.port)} — затем скопируйте Client ID и Client Secret `
+        + 'в Настройки → Twitch. После этого кнопка «Войти (награды)» работает в один клик.',
+      );
+      err.status = 400;
+      err.needsApp = true;
+      err.redirectUri = redirectUri(state.config.port);
+      throw err;
+    }
+
+    oauthState = crypto.randomBytes(8).toString('hex');
+    const url = new URL('https://id.twitch.tv/oauth2/authorize');
+    url.searchParams.set('client_id', clientId);
+    url.searchParams.set('redirect_uri', redirectUri(state.config.port));
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('scope', TWITCH_SCOPES);
+    url.searchParams.set('state', oauthState);
+    ok(res, { url: url.toString(), scopes: TWITCH_SCOPES });
+  }));
 
   app.get('/api/twitch/callback', wrap(async (req, res) => {
     const { code, state: st } = req.query;
@@ -770,16 +981,30 @@ function createApp({ demo = false } = {}) {
       headers: { 'Client-Id': clientId, Authorization: `Bearer ${tokenJson.access_token}` },
     });
     const me = (await meRes.json()).data?.[0];
+    // scopes обязательны: по ним видно, что награды действительно разрешены
+    const info = await twitch.validateToken(tokenJson.access_token).catch(() => null);
     state.saveTwitchAuth({
       accessToken: tokenJson.access_token,
-      refreshToken: tokenJson.refresh_token,
+      refreshToken: tokenJson.refresh_token || '',
       clientId,
       userId: me?.id || '',
       login: me?.login || '',
+      // срок жизни: по нему токен обновляется автоматически, а не «вдруг ломается»
+      expiresAt: Date.now() + (Number(tokenJson.expires_in) || 0) * 1000,
+      scopes: info?.scopes || [],
     });
-    if (me?.display_name) state.updateConfig({ twitch: { channel: me.login } });
+    if (me?.login) state.updateConfig({ twitch: { channel: me.login } });
     twitch.stop(); twitch.start();
-    res.redirect('/?twitch=ok');
+    logger.info(`[twitch] вход по OAuth: ${me?.login || '?'}, права: ${(info?.scopes || []).join(', ') || 'нет'}`);
+    // закрываем окно и показываем результат в панели
+    res.send(`<!doctype html><meta charset="utf-8"><body style="font-family:system-ui;background:#0d0e13;color:#e8eaf2;padding:40px">
+      <h2>Готово — вход в Twitch выполнен</h2>
+      <p>Канал: <b>${me?.login || '?'}</b></p>
+      <p>Права: ${(info?.scopes || []).join(', ') || 'нет'}</p>
+      <p>Награды за баллы: <b style="color:${TwitchAdapter.hasRewardScopes(info?.scopes) ? '#8be86a' : '#ff5d6c'}">
+      ${TwitchAdapter.hasRewardScopes(info?.scopes) ? 'разрешены' : 'НЕ разрешены'}</b></p>
+      <p><a href="/" style="color:#a970ff">вернуться в панель</a></p>
+      <script>setTimeout(()=>{try{window.close()}catch(e){}},1200)</script>`);
   }));
 
   // ── Полоска донатов ──────────────────────────────────────────────────────
@@ -793,21 +1018,52 @@ function createApp({ demo = false } = {}) {
   /** Список наград канала в Twitch (чтобы видеть, что уже есть) */
   app.get('/api/rewards', wrap(async (req, res) => {
     const list = await rewards.listRewards();
-    ok(res, { rewards: list });
+    // подсказываем по каждой награде, годится ли она для заказа без прав записи
+    const decorated = list.map((r) => ({
+      ...r,
+      skipQueue: Boolean(r.should_redemptions_skip_request_queue),
+      worksReadOnly: Boolean(r.should_redemptions_skip_request_queue && r.is_user_input_required),
+      hint: !r.is_user_input_required
+        ? 'Включите в кабинете Twitch «Требовать текст от зрителя» — иначе ссылку некуда вписать'
+        : (!r.should_redemptions_skip_request_queue
+          ? 'Включите «Skip Reward Requests Queue» — тогда заказ выполняется сам и права записи не нужны'
+          : ''),
+    }));
+    ok(res, { rewards: decorated });
   }));
 
   /** Состояние модуля наград */
-  app.get('/api/rewards/status', (req, res) => {
+  app.get('/api/rewards/status', wrap(async (req, res) => {
+    // права из сохранённого входа: панель должна знать заранее, можно ли
+    // создавать награды, а не узнавать это по ошибке 403
+    const auth = state.twitchAuth || {};
+    let scopes = Array.isArray(auth.scopes) ? auth.scopes : [];
+    if (!scopes.length && twitch.accessToken) {
+      // старые установки: scopes не сохранялись — спросим у Twitch один раз
+      const info = await twitch.validateToken(twitch.accessToken).catch(() => null);
+      if (info?.ok) {
+        scopes = info.scopes || [];
+        state.saveTwitchAuth({ scopes });
+      }
+    }
+    const scopesKnown = Boolean(twitch.accessToken);
     ok(res, {
       enabled: Boolean(state.config.twitchRewards?.enabled),
       running: Boolean(rewards.timer),
       rewardId: state.config.twitchRewards?.rewardId || null,
       rewardTitle: state.config.twitchRewards?.rewardTitle,
+      skipQueue: state.config.twitchRewards?.skipQueue !== false,
+      rewardAction: state.config.twitchRewards?.rewardAction || 'track',
       rewardCost: state.config.twitchRewards?.rewardCost,
       pollSeconds: state.config.twitchRewards?.pollSeconds,
       twitchReady: Boolean(twitch.accessToken && twitch.clientId),
+      scopesKnown,
+      scopes,
+      rewardsReady: TwitchAdapter.hasRewardScopes(scopes),
+      tokenExpiresAt: Number(auth.expiresAt) || 0,
+      canRefresh: Boolean(auth.refreshToken),
     });
-  });
+  }));
 
   /** Пошагово: где именно ломается создание награды */
   app.get('/api/rewards/diagnose', wrap(async (req, res) => {
@@ -885,6 +1141,28 @@ function createApp({ demo = false } = {}) {
     });
   }));
 
+  /**
+   * «Баллы списываются сразу» — включить или выключить у выбранной награды.
+   * Такую галочку (Skip Reward Requests Queue) Twitch даёт переключать только
+   * приложению, которое награду создало, поэтому отказ объясняем словами.
+   */
+  app.post('/api/rewards/skip-queue', wrap(async (req, res) => {
+    const value = req.body?.value !== false;
+    const rid = String(req.body?.id || state.config.twitchRewards?.rewardId || '').trim();
+    if (!rid) throw new Error('Сначала выберите награду: «Показать награды канала» → «Использовать»');
+    const up = await twitch.setSkipQueue(rid, value);
+    state.updateConfig({ twitchRewards: { skipQueue: value } });
+    rewards.stop(); rewards.start();
+    ok(res, {
+      skipQueue: up.skipQueue,
+      changed: up.changed,
+      reward: up.reward,
+      hint: value
+        ? 'Теперь баллы списываются сразу, без подтверждения. Минус: если трек не встанет, баллы вернуть автоматически нельзя.'
+        : 'Теперь заказы попадают в очередь подтверждений, и баллы можно вернуть автоматически. Минус: заказ не выполнится сам — нужно право channel:manage:redemptions.',
+    });
+  }));
+
   /** Есть ли права на награды (понятный текст вместо технической ошибки) */
   app.get('/api/rewards/check', wrap(async (req, res) => {
     const info = await twitch.checkRewardsAccess();
@@ -896,6 +1174,25 @@ function createApp({ demo = false } = {}) {
     rewards.stop();
     rewards.start();
     ok(res, { running: Boolean(rewards.timer) });
+  }));
+
+  /**
+   * «Проверка перед эфиром» — один запрос, один понятный список:
+   * что готово, что нет и куда нажать. Сделано для того, чтобы узнавать
+   * о проблемах ДО эфира, а не от зрителей в чате.
+   */
+  app.get('/api/preflight', wrap(async (req, res) => {
+    // права на Twitch нужны для проверок клипов и наград
+    let scopes = Array.isArray(state.twitchAuth?.scopes) ? state.twitchAuth.scopes : [];
+    if (!scopes.length && twitch.accessToken) {
+      const info = await twitch.validateToken(twitch.accessToken).catch(() => null);
+      if (info?.ok) { scopes = info.scopes || []; state.saveTwitchAuth({ scopes }); }
+    }
+    const result = await preflight({
+      state, twitch, youtube, kick, vkplay, donations, player, clips, scopes,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    ok(res, result);
   }));
 
   app.get('/api/goal', wrap(async (req, res) => {
@@ -969,21 +1266,29 @@ function createApp({ demo = false } = {}) {
    */
   app.get('/api/diagnostics', wrap(async (req, res) => {
     const c = state.config;
+    const ytdlpPath = await player.resolver.detectYtdlp();
     const d = {
       версия: require('../package.json').version,
       система: `${process.platform} ${process.arch} · Node ${process.versions.node}`,
       время: new Date().toISOString(),
       файлы_данных: require('./state').DATA_DIR,
-      ytdlp: { установлен: Boolean((await require('./resolver').findYtdlp?.()) || true), путь: c.tracks?.ytdlpPath || 'авто' },
+      // раньше здесь всегда было «установлен: true» (ошибка в выражении) —
+      // теперь честно проверяем и показываем найденный путь
+      ytdlp: { установлен: Boolean(ytdlpPath), путь: ytdlpPath || c.tracks?.ytdlpPath || 'не найден' },
       входы: {
-        twitch: Boolean(c.twitch?.accessToken),
+        // токен Twitch лежит в twitch-auth.json / twitch.userOauth, а не в config.twitch.accessToken
+        twitch: Boolean(state.twitchAuth?.accessToken || c.twitch?.userOauth || c.twitch?.oauth),
         youtube: Boolean(c.youtube?.cookie),
         yandex: Boolean(c.yandex?.cookie),
         kick: Boolean(c.kick?.sessionToken || c.kick?.cookie),
-        vkplay: Boolean(c.vkplay?.cookie || c.vkplay?.token),
-        donationalerts: Boolean(c.donations?.donationalerts?.token),
-        donatex: Boolean(c.donations?.donatex?.token),
-        donatepay: Boolean(c.donations?.donatepay?.token),
+        vkplay: Boolean(c.vkplay?.cookie || c.vkplay?.token || c.vkplay?.wsUrl),
+        // вход во «ВКонтакте» — нужен для названий треков по ссылке vk.com/audio…
+        vk: Boolean(c.vk?.remixsid || c.vk?.remixnsid || c.vk?.remixdsid),
+        // ключи в конфиге — camelCase (donationAlerts / donatePay / donateX),
+        // раньше писались в нижнем регистре и всегда давали false
+        donationalerts: Boolean(c.donations?.donationAlerts?.token),
+        donatex: Boolean(c.donations?.donateX?.token),
+        donatepay: Boolean(c.donations?.donatePay?.token),
       },
       настройки: {
         платформы_музыки: {
@@ -999,8 +1304,9 @@ function createApp({ demo = false } = {}) {
         макс_качество: c.tracks?.maxVideoHeight,
       },
       очередь: {
-        играет: state.player?.current?.title || null,
-        всего: state.player?.queue?.length || 0,
+        // player живёт в TrackQueue, а не в state — раньше здесь всегда был null/0
+        играет: player.current?.title || null,
+        всего: player.queue?.length || 0,
       },
       ошибки_в_журнале: (() => {
         try {
@@ -1038,4 +1344,33 @@ function createApp({ demo = false } = {}) {
   return { app, server, start, stop, bus, state, player, clips, commands, donations, rewards, LOG_FILE, adapters: { twitch, youtube, kick, vkplay }, logger };
 }
 
-module.exports = { createApp, logger };
+/** Запуск ядра без Electron: используется из `node src/server.js` и standalone.js. */
+function runCli({ demo = false } = {}) {
+  const core = createApp({ demo });
+
+  core.start().catch((err) => {
+    logger.error(`Старт не удался: ${err.message}`);
+    process.exit(1);
+  });
+
+  const shutdown = () => {
+    logger.info('Остановка…');
+    try { core.stop(); } catch { /* ignore */ }
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  process.on('unhandledRejection', (err) => logger.error(`unhandled: ${err?.message || err}`));
+  return core;
+}
+
+module.exports = { createApp, runCli, logger };
+
+/**
+ * `npm run server` (= `node src/server.js`) раньше НЕ запускал сервер:
+ * файл только экспортировал createApp, и команда молча завершалась.
+ * Теперь запуск есть; при `require('./src/server')` (Electron) — тишина.
+ */
+if (require.main === module) {
+  runCli({ demo: process.argv.includes('--demo') });
+}
